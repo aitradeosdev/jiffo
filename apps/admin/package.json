@@ -19,7 +19,7 @@
     "next": "16.4.6",
     "qrcode": "^1.5.4",
     "react": "19.3.0",
-    "react-dom": "19.3.0",
+    "react-dom": "19.3.1",
     "server-only": "^0.0.1",
     "terra-draw": "1.38.0",
     "terra-draw-google-maps-adapter": "1.7.0",
