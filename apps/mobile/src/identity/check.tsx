@@ -21,12 +21,12 @@ export interface IdentityOptions {
   provider: string | null;
 }
 
-/** The finish call's answer: done once the result is back (agents say done, customers their new status). */
+/** The finish call's answer: done once the result is back, else pending. */
 export interface FinishResult {
   status: string;
   outcome?: 'passed' | 'failed' | 'review' | null;
 }
-const finished = (r: FinishResult) => r.status !== 'pending' && r.status !== 'checking';
+const finished = (r: FinishResult) => r.status !== 'pending';
 
 /** failed: the result couldn't be asked for; the check is running, so the person asks again. */
 type Phase = 'choose' | 'number' | 'bvn' | 'intro' | 'sdk' | 'away' | 'finishing' | 'failed';

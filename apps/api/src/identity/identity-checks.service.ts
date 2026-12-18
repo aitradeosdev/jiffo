@@ -25,10 +25,9 @@ import { identityAttempts, identityReferences, webhookSignatures } from '../db/s
 import { ProvidersService } from '../providers/providers.service';
 import { RiskFlagsService } from '../risk/risk-flags.service';
 
-export type IdentityRole = 'customer' | 'agent';
 export type Check = { key: string; outcome: string; note?: string };
 
-/** A check started with a provider, as the account it belongs to keeps it. */
+/** A check started with a provider, as the agent's application keeps it. */
 export interface PendingCheck {
   userId: string;
   provider: string;
@@ -58,7 +57,7 @@ export interface SelfieOwner {
   settleSelfie(provider: string, reference: string | null, verdict: SelfieVerdict): Promise<boolean>;
 }
 
-/** Customers' and agents' checks, each kept where its account keeps it. */
+/** Agents' checks, kept with their application. */
 export interface IdentityOwner {
   /** The check waiting on this provider and reference, if any. */
   waiting(provider: string, reference: string): Promise<PendingCheck | null>;
@@ -66,8 +65,7 @@ export interface IdentityOwner {
   settle(check: PendingCheck, result: IdentityResult): Promise<{ outcome: CheckOutcome } | null>;
 }
 
-const PREFIX: Record<IdentityRole, string> = REFERENCE_PREFIX;
-/** What each ID check says, in words for the person checked; each side adds its own for the rest. */
+/** What each ID check says, in words for the agent; the application adds its own for the rest. */
 export const ID_CHECK_LABELS: Record<string, string> = {
   nin: 'NIN matches your details',
   bvn: 'BVN matches your details',
@@ -86,14 +84,14 @@ const KEPT_MS = 2 * DAY_MS;
 const REFERENCES_KEPT_MS = 400 * DAY_MS;
 
 /**
- * Identity checks with the provider switched on in the panel, for customers and agents alike: which IDs a
- * check can use, starting it, reading its result, and the results providers send to their webhooks. Each
- * account keeps its own check; this finds it by the reference.
+ * Agents' identity checks, with the provider switched on in the panel: which IDs a check can use, starting it,
+ * reading its result, and the results providers send to their webhooks. The application keeps each check; this
+ * finds it by the reference. Customers don't check their ID.
  */
 @Injectable()
 export class IdentityChecksService {
   private readonly logger = new Logger(IdentityChecksService.name);
-  private readonly owners = new Map<string, IdentityOwner>();
+  private owner: IdentityOwner | null = null;
   private selfieOwner: SelfieOwner | null = null;
   /** Its own key, used only to fingerprint IDs (ID_FINGERPRINT_KEY). */
   private readonly idKey: Buffer;
@@ -107,16 +105,17 @@ export class IdentityChecksService {
     this.idKey = keyFor(config, 'idFingerprint');
   }
 
-  register(role: IdentityRole, owner: IdentityOwner) {
-    this.owners.set(PREFIX[role], owner);
+  register(owner: IdentityOwner) {
+    this.owner = owner;
   }
 
   registerSelfie(owner: SelfieOwner) {
     this.selfieOwner = owner;
   }
 
+  /** The application keeping a check with this reference: none for another's, such as a customer's from before. */
   private ownerOf(reference: string) {
-    return this.owners.get(reference.split('-')[0] ?? '') ?? null;
+    return reference.startsWith(`${REFERENCE_PREFIX}-`) ? this.owner : null;
   }
 
   /**
@@ -169,14 +168,13 @@ export class IdentityChecksService {
 
   /**
    * What a new check can be, with the provider in use now: the IDs admin accepts that it checks, and whether
-   * an agent's BVN is checked as well. A provider that can't check a BVN alongside another ID takes it as
+   * the agent's BVN is checked as well. A provider that can't check a BVN alongside another ID takes it as
    * the ID itself.
    */
-  options(role: IdentityRole, settings: CountrySettings['identity']) {
+  options(settings: CountrySettings['identity']) {
     const adapter = this.providers.current('identity');
-    const accepted: readonly IdType[] = role === 'customer' ? settings.customerIdTypes : settings.agentIdTypes;
-    const withBvn = role === 'agent' && settings.requireBvnForAgents;
-    let idTypes = accepted.filter((t) => adapter.idTypes.includes(t));
+    const withBvn = settings.requireBvnForAgents;
+    let idTypes = settings.agentIdTypes.filter((t) => adapter.idTypes.includes(t));
     if (withBvn && !adapter.bvnAlongside) idTypes = adapter.idTypes.includes('bvn') ? ['bvn'] : [];
     return {
       adapter,
@@ -193,13 +191,12 @@ export class IdentityChecksService {
    * provider and never kept. Gives the reference, the request as started, and the pending fingerprint.
    */
   async start(
-    role: IdentityRole,
     person: IdentityPerson,
     settings: CountrySettings['identity'],
     input: { idType?: string; idNumber?: string; bvn?: string },
     userId: string,
   ) {
-    const options = this.options(role, settings);
+    const options = this.options(settings);
     const { adapter } = options;
     if (adapter.name === 'none' || !options.idTypes.length) {
       throw unavailable(
@@ -216,7 +213,7 @@ export class IdentityChecksService {
       (() => {
         throw badRequest('invalid_id_type', 'Choose one of the IDs we accept');
       })();
-    const request: IdentityRequest = { role, idType, withBvn: options.withBvn };
+    const request: IdentityRequest = { idType, withBvn: options.withBvn };
     let idNumber: string | undefined;
     let bvn: string | undefined;
     if (adapter.flow === 'numbers') {
@@ -227,7 +224,7 @@ export class IdentityChecksService {
         if (!bvn) throw badRequest('invalid_bvn', 'A BVN is 11 digits');
       }
     }
-    const reference = `${PREFIX[role]}-${randomUUID()}`;
+    const reference = `${REFERENCE_PREFIX}-${randomUUID()}`;
     const attempt = await this.countStart(userId, reference, settings.checkStartsPerDay);
     let started: Awaited<ReturnType<IdentityAdapter['startIdentity']>>;
     try {

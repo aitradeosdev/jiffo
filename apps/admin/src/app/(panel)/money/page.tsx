@@ -25,17 +25,9 @@ interface Summary {
     kobo: number;
     feesKobo: number;
     senderMismatch: number;
-    oneTime: TopUpMethod;
-    fixed: TopUpMethod;
   };
-  fixedAccounts: { issued: number; issueCostKobo: number; active: number; pending: number; failed: number };
   withdrawals: { count: number; kobo: number; failed: number; pending: number };
   daily: Array<{ day: string; revenueKobo: number; chargesKobo: number; netKobo: number }>;
-}
-interface TopUpMethod {
-  count: number;
-  kobo: number;
-  feesKobo: number;
 }
 
 const PERIODS = [7, 30, 90];
@@ -169,16 +161,6 @@ export default async function MoneyPage({ searchParams }: { searchParams: Promis
               hint="The provider's charge, not passed on"
             />
             <Stat
-              label="To one-time account numbers"
-              value={naira(s.topUps.oneTime.kobo)}
-              hint={`${count(s.topUps.oneTime.count)} top-ups, ${naira(s.topUps.oneTime.feesKobo)} in fees`}
-            />
-            <Stat
-              label="To own account numbers"
-              value={naira(s.topUps.fixed.kobo)}
-              hint={`${count(s.topUps.fixed.count)} transfers, ${naira(s.topUps.fixed.feesKobo)} in fees`}
-            />
-            <Stat
               label="Sender name differed"
               value={count(s.topUps.senderMismatch)}
               tone={s.topUps.senderMismatch ? 'warn' : undefined}
@@ -205,28 +187,6 @@ export default async function MoneyPage({ searchParams }: { searchParams: Promis
           </div>
         </Card>
       </div>
-
-      <Card title="Customers' own account numbers">
-        <div className="grid grid-cols-2 gap-5 sm:grid-cols-4">
-          <Stat
-            label="In use"
-            value={count(s.fixedAccounts.active)}
-            hint={`${count(s.fixedAccounts.pending)} being issued`}
-          />
-          <Stat label={`Issued, last ${days} days`} value={count(s.fixedAccounts.issued)} />
-          <Stat
-            label={`Cost to issue, last ${days} days`}
-            value={naira(s.fixedAccounts.issueCostKobo)}
-            hint="The fee set on the provider, per account"
-          />
-          <Stat
-            label={`Couldn't be issued, last ${days} days`}
-            value={count(s.fixedAccounts.failed)}
-            tone={s.fixedAccounts.failed ? 'warn' : undefined}
-            hint="Usually a BVN that didn't match"
-          />
-        </div>
-      </Card>
     </div>
   );
 }

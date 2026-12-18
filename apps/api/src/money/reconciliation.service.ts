@@ -6,7 +6,6 @@ import { PAYMENTS, type PaymentsAdapter } from '../adapters/payments';
 import { LedgerService } from './ledger.service';
 import { ProvidersService } from '../providers/providers.service';
 import { DepositsService } from './deposits.service';
-import { FixedAccountsService } from './fixed-accounts.service';
 import { AlertsService } from '../alerts/alerts.service';
 import { CountriesService } from '../countries/countries.service';
 import { formatNaira } from '@jiffo/shared';
@@ -29,7 +28,6 @@ export class ReconciliationService {
     private readonly ledger: LedgerService,
     private readonly deposits: DepositsService,
     private readonly providers: ProvidersService,
-    private readonly fixedAccounts: FixedAccountsService,
     private readonly alerts: AlertsService,
     private readonly countries: CountriesService,
   ) {}
@@ -60,7 +58,6 @@ export class ReconciliationService {
 
   async run() {
     await this.deposits.syncExpired();
-    await this.fixedAccounts.refreshPending();
     const live = await this.db.select().from(countries).where(eq(countries.enabled, true));
     const results = [];
     for (const country of live) {

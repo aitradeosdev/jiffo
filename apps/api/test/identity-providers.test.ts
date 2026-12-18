@@ -29,7 +29,7 @@ describe('Smile ID', () => {
         ? json({ token: 'jwt-1' })
         : json({ link: 'https://links.smile.test/abc', ref_id: 'r' }, 201),
     );
-    const nin = { role: 'agent', idType: 'nin', withBvn: false } as const;
+    const nin = { idType: 'nin', withBvn: false } as const;
     expect(await make(impl).startIdentity({ person, reference: 'jid-1', request: nin })).toEqual({
       reference: 'jid-1',
       url: 'https://links.smile.test/abc',

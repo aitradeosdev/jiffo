@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { ID_TYPE_KEYS, type IdType } from '@jiffo/shared';
 
 /**
- * Identity checks for customers and agents, done by a provider that holds the documents. Jiffo never stores
- * an ID number, a document or a selfie: it starts a check, the person takes part on the provider's screens,
+ * Agents' identity checks, done by a provider that holds the documents. Jiffo never stores an ID number, a
+ * document or a selfie: it starts a check, the agent takes part on the provider's screens,
  * and Jiffo keeps only the result, the legal name, the date of birth and a fingerprint of the ID.
  */
 export type CheckOutcome = 'passed' | 'failed' | 'review';
@@ -20,9 +20,8 @@ export interface IdentityPerson {
   phone: string;
 }
 
-/** What a check is for: whose it is, the ID they verify with, and whether their BVN is checked as well. */
+/** What an agent's check is for: the ID they verify with, and whether their BVN is checked as well. */
 export interface IdentityRequest {
-  role: 'customer' | 'agent';
   idType: IdType;
   withBvn: boolean;
 }
@@ -143,8 +142,11 @@ export interface IdentityAdapter {
   parseWebhook?(rawBody: Buffer, headers: Headers): Promise<ParsedWebhook | null>;
 }
 
-/** References say whose check it is: customers' start with cid-, agents' with jid-. */
-export const REFERENCE_PREFIX = { customer: 'cid', agent: 'jid' } as const;
+/**
+ * Agents' identity checks start with jid-. Customers' started with cid- while customers checked their ID; a
+ * provider may still name one as a face it found before.
+ */
+export const REFERENCE_PREFIX = 'jid';
 /** An agent's selfie check, after their identity check. */
 export const SELFIE_PREFIX = 'sel';
 

@@ -13,13 +13,6 @@ const TABLES = [
     last4: false,
   },
   {
-    table: 'customer_verifications',
-    key: 'user_id',
-    columns: ['legal_name', 'date_of_birth'],
-    index: true,
-    last4: false,
-  },
-  {
     table: 'payout_accounts',
     key: 'id',
     columns: ['account_number', 'account_name', 'recipient_code'],

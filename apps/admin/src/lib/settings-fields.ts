@@ -1,4 +1,3 @@
-import { CUSTOMER_ID_TYPES } from '@jiffo/shared';
 /**
  * The country settings as the panel shows them: each setting's label, the unit it is typed in, and a line of
  * help. Paths follow CountrySettingsSchema in @jiffo/shared; the API checks every save against it.
@@ -97,24 +96,6 @@ export const SECTIONS: Section[] = [
     ],
   },
   {
-    title: 'Adding money',
-    about: 'How customers top up their wallet by bank transfer. Keep at least one on.',
-    fields: [
-      {
-        path: 'topUps.oneTimeAccount',
-        label: 'One-time account numbers',
-        kind: 'bool',
-        help: 'The customer chooses an amount and gets an account number for that transfer, open for the time set under Timers. Can only be off while the provider in use issues own account numbers.',
-      },
-      {
-        path: 'topUps.fixedAccount',
-        label: 'Own account number for each customer',
-        kind: 'bool',
-        help: 'Issued once by the payments provider, after the customer gives their BVN; any transfer to it lands in their wallet. Only offered when the provider in use issues them (see Providers). Turning it off stops new ones; numbers already issued keep working. What issuing costs is counted under Money.',
-      },
-    ],
-  },
-  {
     title: 'Limits',
     about: 'Caps that protect new accounts and the payment flows.',
     fields: [
@@ -145,27 +126,13 @@ export const SECTIONS: Section[] = [
   },
   {
     title: 'Identity checks',
-    about: 'Which documents people can verify with, and how.',
+    about: "Which documents agents can verify with, and how. Customers don't check their ID.",
     fields: [
-      {
-        path: 'identity.customerCheck',
-        label: 'Customers check their ID',
-        kind: 'bool',
-        help: "Before adding money or requesting an errand. Off: customers do both without one, and the app doesn't ask.",
-      },
       {
         path: 'identity.agentCheck',
         label: 'Agents check their ID',
         kind: 'bool',
         help: "In their application, with selfie checks after. Off: no ID or selfie checks, and staff decide every application. Switched back on, agents approved without one go back to their application, offline, until they've checked it.",
-      },
-      {
-        path: 'identity.customerIdTypes',
-        label: 'IDs customers can verify with',
-        kind: 'multi',
-        // A customer gives their NIN or BVN and takes a selfie; ID documents are for agents.
-        options: ID_TYPES.filter((t) => (CUSTOMER_ID_TYPES as readonly string[]).includes(t.value)),
-        help: 'The customer gives one of these numbers and takes a selfie, once. ID documents are for agents.',
       },
       {
         path: 'identity.agentIdTypes',
@@ -243,12 +210,6 @@ export const SECTIONS: Section[] = [
         label: 'Board looks this far from the agent, at most',
         kind: 'count',
         help: 'In kilometres, from where the agent last reported being.',
-      },
-      {
-        path: 'security.ownAccountTriesPerDay',
-        label: 'Own account number: failed tries per day',
-        kind: 'count',
-        help: 'Refusals and times the bank could not be reached both count. After this many, the customer waits a day or contacts support.',
       },
       {
         path: 'security.disputeSplitApprovalKobo',

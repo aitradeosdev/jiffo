@@ -1,16 +1,14 @@
 import { Global, Inject, Module, OnModuleInit } from '@nestjs/common';
 import { RECURRING_JOBS, type RecurringJobs } from '../timers/recurring-jobs';
-import { CustomerIdentityController } from './customer-identity.controller';
-import { CustomerIdentityService } from './customer-identity.service';
 import { IdentityChecksService } from './identity-checks.service';
 import { IdentityProviderController } from './identity.controller';
 
-/** Identity checks for customers and agents, and what identity providers reach. */
+/** Agents' identity checks, and what identity providers reach. Customers don't check their ID. */
 @Global()
 @Module({
-  controllers: [IdentityProviderController, CustomerIdentityController],
-  providers: [IdentityChecksService, CustomerIdentityService],
-  exports: [IdentityChecksService, CustomerIdentityService],
+  controllers: [IdentityProviderController],
+  providers: [IdentityChecksService],
+  exports: [IdentityChecksService],
 })
 export class IdentityModule implements OnModuleInit {
   constructor(

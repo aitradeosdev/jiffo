@@ -8,8 +8,8 @@ import { providerEvents } from '../db/schema';
 import { badRequest, forbidden, notFound, unauthorized } from '../common/errors';
 import { redact } from '../common/redact';
 import { ProvidersService } from '../providers/providers.service';
+import { PaymentsProviderError, type PaymentsAdapter } from '../adapters/payments';
 import { DepositsService } from './deposits.service';
-import { FixedAccountsService } from './fixed-accounts.service';
 import { AlertsService } from '../alerts/alerts.service';
 import { APP_CONFIG, type AppConfig } from '../config/app-config';
 import { PayoutsService } from './payouts.service';
@@ -29,7 +29,6 @@ export class WebhooksController {
     private readonly providers: ProvidersService,
     private readonly deposits: DepositsService,
     private readonly payouts: PayoutsService,
-    private readonly fixedAccounts: FixedAccountsService,
     private readonly alerts: AlertsService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
@@ -95,24 +94,11 @@ export class WebhooksController {
     try {
       if (event.kind === 'deposit') {
         const deposit = await this.deposits.sync(event.reference);
-        // A reference nobody here knows: if the provider confirms it was paid, money arrived with no customer.
-        const paid = deposit ? null : await payments.verifyDeposit(event.reference).catch(() => null);
-        if (paid?.status === 'success') {
-          await this.alerts.raise({
-            countryCode: this.config.DEFAULT_COUNTRY,
-            kind: 'deposit_unknown',
-            dedupeKey: event.reference,
-            message: `${provider} reported a payment for ${event.reference}, which matches no top-up. Find whose money it is before crediting anyone.`,
-            data: { provider, reference: event.reference, eventKey: event.eventKey },
-          });
-        }
+        if (!deposit) await this.unknownDeposit(provider, payments, event);
         // Told it was paid, but the provider's API doesn't show it yet: answered as not done, so the
         // provider delivers the webhook again later instead of it being kept as handled.
         if (deposit?.status === 'pending') throw new Error(`Deposit ${event.reference} not visible as paid yet`);
       }
-      // A transfer into a customer's own account number; recordFixedPayment throws while it isn't confirmed.
-      if (event.kind === 'fixed_deposit') await this.deposits.recordFixedPayment(provider, event.paymentRef);
-      if (event.kind === 'fixed_account') await this.fixedAccounts.refreshByProviderRef(provider, event.providerRef);
       if (event.kind === 'transfer') await this.payouts.sync(event.reference);
     } catch (error) {
       const message = (error as Error).message;
@@ -126,5 +112,34 @@ export class WebhooksController {
       .set({ processedAt: new Date(), error: null })
       .where(eq(providerEvents.id, stored!.id));
     return { received: true };
+  }
+
+  /**
+   * A payment under a reference no top-up here has, such as a transfer into an own account number given out
+   * before those were withdrawn: money with no customer. Once the provider confirms it was paid, finance is
+   * alerted to find whose it is; nothing is credited. While it can't be confirmed either way (the provider
+   * can't be asked, or doesn't show it paid yet), this throws, so the webhook is delivered again rather than
+   * kept as handled with nobody told. A reference the provider has no record of is nothing to look at.
+   */
+  private async unknownDeposit(
+    provider: string,
+    payments: PaymentsAdapter,
+    event: { reference: string; eventKey: string },
+  ) {
+    const paid = await payments.verifyDeposit(event.reference).catch((error: unknown) => {
+      if (error instanceof PaymentsProviderError && (error.status === 404 || /not found/i.test(error.message))) {
+        return null;
+      }
+      throw error;
+    });
+    if (paid?.status === 'pending') throw new Error(`Payment ${event.reference} not visible as paid yet`);
+    if (paid?.status !== 'success') return;
+    await this.alerts.raise({
+      countryCode: this.config.DEFAULT_COUNTRY,
+      kind: 'deposit_unknown',
+      dedupeKey: event.reference,
+      message: `${provider} reported a payment for ${event.reference}, which matches no top-up. Find whose money it is before crediting anyone.`,
+      data: { provider, reference: event.reference, eventKey: event.eventKey },
+    });
   }
 }

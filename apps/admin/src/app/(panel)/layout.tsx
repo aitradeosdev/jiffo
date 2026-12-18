@@ -4,7 +4,6 @@ import { adminRoleLabel } from '@jiffo/shared';
 import {
   ApplicationsIcon,
   ApprovalsIcon,
-  IdChecksIcon,
   AuditIcon,
   DisputesIcon,
   DropoffsIcon,
@@ -33,7 +32,6 @@ const SECTIONS: Array<NavItem & { needs: Permission }> = [
   { href: '/dropoffs', label: 'Drop-offs', icon: <DropoffsIcon />, needs: 'read' },
   { href: '/people', label: 'People', icon: <PeopleIcon />, needs: 'read' },
   { href: '/applications', label: 'Applications', icon: <ApplicationsIcon />, needs: 'read' },
-  { href: '/id-checks', label: 'ID checks', icon: <IdChecksIcon />, needs: 'read' },
   { href: '/flags', label: 'Flags', icon: <FlagsIcon />, needs: 'read' },
   { href: '/safety', label: 'Safety', icon: <SafetyIcon />, needs: 'read' },
   { href: '/money', label: 'Money', icon: <MoneyIcon />, needs: 'read' },

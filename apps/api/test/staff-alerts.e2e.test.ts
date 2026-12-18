@@ -77,7 +77,8 @@ describe('alerts about staff', () => {
       .expect(200);
   };
   const reveal = async (who: Admin) => {
-    const person = await signIn(t, 'customer');
+    // An agent: only agents have details to reveal, as customers don't check their ID.
+    const person = await signIn(t, 'agent');
     return request(t.http)
       .post(`/v1/admin/people/${person.userId}/reveal`)
       .set(who.headers)
@@ -242,7 +243,7 @@ describe('alerts about staff', () => {
 
   it("never stops a reveal over settings that can't be read", async () => {
     const verification = await adminAs(t, 'verification');
-    const person = await signIn(t, 'customer');
+    const person = await signIn(t, 'agent');
     const countries = t.app.get(CountriesService);
     const broken = Object.assign(new Error('Unreadable settings'), { name: 'ZodError' });
     vi.spyOn(countries, 'currentSettingsIfAny').mockRejectedValue(broken);
@@ -255,7 +256,7 @@ describe('alerts about staff', () => {
 
   it("needs no second database connection inside the action's transaction, so a busy server never stalls", async () => {
     const verification = await adminAs(t, 'verification');
-    const person = await signIn(t, 'customer');
+    const person = await signIn(t, 'agent');
     security({ ...outOfHoursNow(), idRevealAlertAt: 1 });
     // Nine of the ten connections held, as by nine requests waiting on the same row: one left for this one.
     let release!: () => void;

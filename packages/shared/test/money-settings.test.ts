@@ -11,7 +11,7 @@ import {
   serviceFee,
   splitFeeEscrow,
 } from '../src/money';
-import { CountrySettingsSchema, NIGERIA_DEFAULT_SETTINGS, publicSettings, customerIdTypesOf } from '../src/settings';
+import { CountrySettingsSchema, NIGERIA_DEFAULT_SETTINGS, publicSettings } from '../src/settings';
 import { normaliseIdNumber, yearsOld } from '../src/identity';
 
 describe('money', () => {
@@ -124,17 +124,21 @@ describe('ID numbers', () => {
   });
 });
 
-describe("customers' IDs as saved", () => {
-  it('reads a list with an ID document in it as the NIN or the BVN, and keeps any other', () => {
-    expect(customerIdTypesOf(['nin', 'drivers_licence', 'voters_card', 'passport'])).toEqual(['nin', 'bvn']);
-    expect(customerIdTypesOf(['passport'])).toEqual(['nin', 'bvn']);
-    expect(customerIdTypesOf(['bvn'])).toEqual(['bvn']);
-    expect(customerIdTypesOf(['nin', 'bvn'])).toEqual(['nin', 'bvn']);
+describe('settings saved when customers checked their ID', () => {
+  it('still read, without the customer check, its IDs or the ways to add money they named', () => {
+    const old = structuredClone(NIGERIA_DEFAULT_SETTINGS) as unknown as Record<string, Record<string, unknown>>;
+    old.identity = { ...old.identity, customerCheck: true, customerIdTypes: ['nin', 'drivers_licence'] };
+    old.topUps = { oneTimeAccount: true, fixedAccount: true };
+    const read = CountrySettingsSchema.parse(old) as unknown as Record<string, Record<string, unknown>>;
+    expect(read.identity).not.toHaveProperty('customerCheck');
+    expect(read.identity).not.toHaveProperty('customerIdTypes');
+    expect(read).not.toHaveProperty('topUps');
+    expect(read.identity!.agentIdTypes).toEqual(['nin', 'bvn']);
   });
 
-  it('keeps saved settings readable after customers were limited to the NIN and BVN', () => {
-    const old = structuredClone(NIGERIA_DEFAULT_SETTINGS) as unknown as { identity: { customerIdTypes: string[] } };
-    old.identity.customerIdTypes = ['nin', 'drivers_licence', 'voters_card', 'passport'];
-    expect(CountrySettingsSchema.parse(old).identity.customerIdTypes).toEqual(['nin', 'bvn']);
+  it('tell neither app of a customer check', () => {
+    const shown = publicSettings(NIGERIA_DEFAULT_SETTINGS) as unknown as Record<string, Record<string, unknown>>;
+    expect(shown.identity).toEqual({ agentIdTypes: ['nin', 'bvn'], agentCheck: true });
+    expect(shown).not.toHaveProperty('topUps');
   });
 });

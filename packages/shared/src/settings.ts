@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ID_TYPE_KEYS, CUSTOMER_ID_TYPES } from './identity';
+import { ID_TYPE_KEYS } from './identity';
 
 const kobo = z.number().int().nonnegative();
 const bps = z.number().int().min(0).max(10_000);
@@ -30,7 +30,6 @@ export const DEFAULT_SECURITY_SETTINGS = {
   offersPerMinute: 5,
   positionFreshMinutes: 5,
   boardNearKm: 5,
-  ownAccountTriesPerDay: 3,
   smsCodesDailyAlert: 5_000,
   signInCodes: 'live' as 'live' | 'test',
   disputeSplitApprovalKobo: 2_000_000,
@@ -114,16 +113,6 @@ export const DEFAULT_SAFETY_SETTINGS = { emergencyNumber: '112' };
  * Everything admin can change for a country. Each saved change becomes a new version,
  * so an errand can always be explained by the settings that applied when it ran.
  */
-/**
- * Customers' IDs as saved before they were limited to the NIN and BVN: a list with an ID document in it
- * meant customers had a choice, which is now the NIN or the BVN; any other list is kept as it is.
- */
-export function customerIdTypesOf(value: unknown) {
-  if (!Array.isArray(value)) return value;
-  const numbers = (CUSTOMER_ID_TYPES as readonly unknown[]).includes.bind(CUSTOMER_ID_TYPES);
-  return value.every(numbers) ? value : [...CUSTOMER_ID_TYPES];
-}
-
 /**
  * Who may get an errand, and how urgent ones are offered and ranked (docs/matching.md). Per country; a state, city
  * or area may set some of it for itself (matching-places.ts).
@@ -333,22 +322,11 @@ const CountrySettingsObject = z.object({
   }),
   identity: z.object({
     /**
-     * Customers check their ID, with a selfie, before adding money or requesting errands. Off: they do both
-     * without one, and the customer app doesn't ask for one.
-     */
-    customerCheck: z.boolean().default(true),
-    /**
      * Agents check their ID in their application, and take selfie checks after (A4, I2, I8). Off: they apply
      * without one, every application waits for a person, and there are no selfie checks, which compare with
      * the face kept from it. Switched back on, agents approved without one go back to their application.
      */
     agentCheck: z.boolean().default(true),
-    /**
-     * IDs a customer may verify with, one of them: the NIN or BVN, with a selfie. Settings saved when ID
-     * documents could be chosen for customers read as both numbers (see customerIdTypesOf); saving such a
-     * list is refused.
-     */
-    customerIdTypes: z.preprocess(customerIdTypesOf, z.array(z.enum(CUSTOMER_ID_TYPES)).min(1)),
     /** IDs an agent may verify with, one of them. */
     agentIdTypes: z.array(z.enum(ID_TYPE_KEYS)).min(1),
     requireBvnForAgents: z.boolean(),
@@ -358,15 +336,6 @@ const CountrySettingsObject = z.object({
     /** Identity checks one account may start in a day: each is a paid check, and could be a name lookup. */
     checkStartsPerDay: z.number().int().min(1).max(20).default(3),
   }),
-  /**
-   * How customers add money: a one-time account number for each top-up, and their own fixed account number
-   * they can transfer any amount to at any time, where the payments provider in use issues them.
-   */
-  topUps: z
-    .object({ oneTimeAccount: z.boolean(), fixedAccount: z.boolean() })
-    .refine((t) => t.oneTimeAccount || t.fixedAccount, 'Keep at least one way to add money')
-    // Each default is made afresh: zod hands a default back as it is, and one parse's copy mustn't be another's.
-    .default(() => ({ oneTimeAccount: true, fixedAccount: false })),
   profiles: z.object({
     showCustomerPhotoBeforeAccept: z.boolean(),
   }),
@@ -392,8 +361,6 @@ const CountrySettingsObject = z.object({
       positionFreshMinutes: minutes.max(30).default(5),
       /** How far from their own position an agent may look at the board. */
       boardNearKm: z.number().int().min(1).max(50).default(5),
-      /** Failed tries at an own account number (refused, or the bank unreachable) a customer gets in a day. */
-      ownAccountTriesPerDay: z.number().int().min(1).max(20).default(3),
       /** Sign-in codes sent in the country in a day above which finance hears of it: each is a paid SMS. */
       smsCodesDailyAlert: z.number().int().min(1).max(1_000_000).default(5_000),
       /**
@@ -631,9 +598,7 @@ export const NIGERIA_DEFAULT_SETTINGS: CountrySettings = {
     minWithdrawalKobo: 10_000,
   },
   identity: {
-    customerCheck: true,
     agentCheck: true,
-    customerIdTypes: ['nin', 'bvn'],
     agentIdTypes: ['nin', 'bvn'],
     requireBvnForAgents: true,
     addressCheck: 'physical',
@@ -641,7 +606,6 @@ export const NIGERIA_DEFAULT_SETTINGS: CountrySettings = {
     reviewTargetHours: 24,
     checkStartsPerDay: 3,
   },
-  topUps: { oneTimeAccount: true, fixedAccount: false },
   profiles: { showCustomerPhotoBeforeAccept: false },
   security: DEFAULT_SECURITY_SETTINGS,
   matching: DEFAULT_MATCHING_SETTINGS,
@@ -665,13 +629,9 @@ export function publicSettings(s: CountrySettings) {
       maxDepositKobo: s.limits.maxDepositKobo,
       minWithdrawalKobo: s.limits.minWithdrawalKobo,
     },
-    /** The ways to add money admin turned on (a fixed account also needs a provider that issues them). */
-    topUps: s.topUps,
     identity: {
-      /** Whether customers and agents check their ID here: the apps leave its screens out when not. */
-      customerCheck: s.identity.customerCheck,
+      /** Whether agents check their ID here: the agent app leaves its screens out when not. Customers never do. */
       agentCheck: s.identity.agentCheck,
-      customerIdTypes: s.identity.customerIdTypes,
       agentIdTypes: s.identity.agentIdTypes,
     },
     /** What the emergency button dials (E9). */

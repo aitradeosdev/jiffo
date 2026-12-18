@@ -1058,13 +1058,12 @@ export const deposits = pgTable(
       .notNull()
       .default('pending'),
     /**
-     * one_time: to an account number issued for this top-up, for its amount. fixed: a transfer into the
-     * customer's own fixed account, recorded when it arrives.
+     * one_time: to an account number issued for this top-up, for its amount. fixed: a transfer into a
+     * customer's own account number, from when customers had those.
      */
     method: text('method', { enum: ['one_time', 'fixed'] })
       .notNull()
       .default('one_time'),
-    fixedAccountId: uuid('fixed_account_id').references(() => fixedAccounts.id),
     amountKobo: kobo('amount_kobo').notNull(),
     accountNumber: text('account_number').notNull(),
     accountName: text('account_name').notNull(),
@@ -1089,52 +1088,6 @@ export const deposits = pgTable(
     index('deposits_user_idx').on(t.userId, t.createdAt),
     // The admin list: a country's top-ups, newest first.
     index('deposits_country_created_idx').on(t.countryCode, t.createdAt, t.id),
-  ],
-);
-
-/**
- * A customer's own fixed account number at a payments provider: any transfer to it lands in their wallet.
- * One per provider; the customer's BVN and bank account, which providers ask for to issue one, are passed
- * on and never kept.
- */
-export const fixedAccounts = pgTable(
-  'fixed_accounts',
-  {
-    id: uuid('id').primaryKey().defaultRandom(),
-    userId: uuid('user_id')
-      .notNull()
-      .references(() => users.id),
-    countryCode: char('country_code', { length: 2 })
-      .notNull()
-      .references(() => countries.code),
-    provider: text('provider').notNull(),
-    /** Our reference for this attempt at the provider: jva-<user id>-<attempt> (see fixedOwnerRef). */
-    ownerRef: text('owner_ref').notNull(),
-    /** The provider's own reference for the account (Paystack's customer code, Flutterwave's order_ref). */
-    providerRef: text('provider_ref'),
-    /** pending: the provider is still issuing it (identifying the customer). failed: it couldn't; they can try again. */
-    status: text('status', { enum: ['pending', 'active', 'failed'] }).notNull(),
-    accountNumber: text('account_number'),
-    accountName: text('account_name'),
-    bankName: text('bank_name'),
-    failureReason: text('failure_reason'),
-    /** Failed tries in a row, and when the last one was: a few a day are allowed, so BVNs can't be tested. */
-    failures: integer('failures').notNull().default(0),
-    lastFailureAt: timestamp('last_failure_at', { withTimezone: true }),
-    /** When this attempt was asked for: one the provider still hasn't settled after a week can be asked again. */
-    requestedAt: timestamp('requested_at', { withTimezone: true }).notNull().defaultNow(),
-    /** Set while one request asks the provider about it, so two never do at once. */
-    checkingUntil: timestamp('checking_until', { withTimezone: true }),
-    /** What the provider charged for issuing it, booked as a cost when it became active. */
-    issueFeeKobo: kobo('issue_fee_kobo').notNull().default(0),
-    activatedAt: timestamp('activated_at', { withTimezone: true }),
-    createdAt: createdAt(),
-    updatedAt: updatedAt(),
-  },
-  (t) => [
-    uniqueIndex('fixed_accounts_user_provider_uq').on(t.userId, t.provider),
-    index('fixed_accounts_provider_ref_idx').on(t.provider, t.providerRef),
-    index('fixed_accounts_country_activated_idx').on(t.countryCode, t.activatedAt),
   ],
 );
 
@@ -1693,55 +1646,6 @@ export const agentApplications = pgTable(
       .where(sql`${t.idFingerprint} is not null`),
     index('agent_applications_status_idx').on(t.countryCode, t.status),
     index('agent_applications_legal_name_ix').using('gin', t.legalNameIndex),
-  ],
-);
-
-/**
- * A customer's identity check, with the provider switched on in the panel. Customers add money and request
- * errands once verified. Like an agent's, it keeps only the result, the legal name, the date of birth and a
- * fingerprint of the ID; never the ID number, the document or the selfie.
- */
-export const customerVerifications = pgTable(
-  'customer_verifications',
-  {
-    userId: uuid('user_id')
-      .primaryKey()
-      .references(() => users.id),
-    /**
-     * checking: started, the result not back. verified: the customer can use everything. review: support
-     * decides. failed: the check didn't pass; the customer can try again. declined: support said no.
-     */
-    status: text('status', { enum: ['checking', 'verified', 'review', 'failed', 'declined'] }).notNull(),
-    provider: text('provider').notNull(),
-    reference: text('reference').notNull(),
-    /** No longer written. The app session a check was started from, for the pages Jiffo once served. */
-    sessionId: uuid('session_id'),
-    idType: text('id_type').notNull(),
-    /** The provider's overall answer, once back. */
-    outcome: text('outcome', { enum: ['passed', 'failed', 'review'] }),
-    checks: jsonb('checks').$type<Array<{ key: string; outcome: string; note?: string }>>().notNull().default([]),
-    /** The name and date of birth on the ID record, encrypted at rest (fields.ts). */
-    legalName: encrypted('customer_verifications', 'legal_name'),
-    /** Keyed hashes of the legal name's words, so support can search by name (fields.ts). */
-    legalNameIndex: text('legal_name_index').array(),
-    dateOfBirth: encrypted('customer_verifications', 'date_of_birth'),
-    /** As on agent applications: claimed once the ID is shown to be theirs, else waiting as pending. */
-    idFingerprint: text('id_fingerprint'),
-    pendingIdFingerprint: text('pending_id_fingerprint'),
-    checkedAt: timestamp('checked_at', { withTimezone: true }),
-    decidedAt: timestamp('decided_at', { withTimezone: true }),
-    decidedBy: uuid('decided_by'),
-    decisionNote: text('decision_note'),
-    createdAt: createdAt(),
-    updatedAt: updatedAt(),
-  },
-  (t) => [
-    uniqueIndex('customer_verifications_id_uq')
-      .on(t.idFingerprint)
-      .where(sql`${t.idFingerprint} is not null`),
-    uniqueIndex('customer_verifications_reference_uq').on(t.provider, t.reference),
-    index('customer_verifications_status_idx').on(t.status),
-    index('customer_verifications_legal_name_ix').using('gin', t.legalNameIndex),
   ],
 );
 

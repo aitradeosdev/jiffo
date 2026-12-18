@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { adminApprovals, adminAudit, admins, users } from '../src/db/schema';
+import { adminApprovals, adminAudit, admins, agentApplications, users } from '../src/db/schema';
 import {
   act,
   adminAs,
@@ -35,6 +35,8 @@ describe('staff and their own app accounts', () => {
 
   it("refuses any change to a teammate's own account, and changes nothing", async () => {
     const me = await signIn(t, 'customer');
+    // They applied to be an agent too, so there are details of theirs to reveal: a customer alone has none.
+    await t.db.insert(agentApplications).values({ userId: me.userId, countryCode: 'NG', status: 'review' });
     await fund(t, me, 50_000);
     const before = await balanceOf(t, me);
     const finance = await adminAs(t, 'finance', { phone: me.phone });

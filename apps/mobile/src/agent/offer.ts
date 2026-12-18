@@ -30,7 +30,6 @@ export interface Offer {
   customer: {
     firstName: string | null;
     lastInitial: string | null;
-    verified: boolean;
     rating: number | null;
     completedErrands: number;
   };
@@ -43,11 +42,10 @@ export const offerEndsAt = (offer: Pick<Offer, 'secondsLeft'>, receivedAt: numbe
 /** Whole seconds still to go, rounded up, never below 0. */
 export const secondsToGo = (endsAt: number, now: number) => Math.max(0, Math.ceil((endsAt - now) / 1000));
 
-/** "Ada O. · Verified · 4.8 ★ · 12 errands": who the customer is, without their full name. */
+/** "Ada O. · 4.8 ★ · 12 errands": who the customer is, without their full name. */
 export function customerLine(c: Offer['customer']) {
   if (!c.firstName) return 'A new customer';
   const parts = [c.lastInitial ? `${c.firstName} ${c.lastInitial}.` : c.firstName];
-  if (c.verified) parts.push('Verified');
   if (c.rating !== null) parts.push(`${c.rating.toFixed(1)} ★`);
   if (c.completedErrands > 0) parts.push(`${c.completedErrands} ${c.completedErrands === 1 ? 'errand' : 'errands'}`);
   return parts.join(' · ');

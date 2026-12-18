@@ -3,7 +3,7 @@ import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { FakeIdentityAdapter, type IdentityResult } from '../src/adapters/identity';
 import { CountriesService } from '../src/countries/countries.service';
-import { customerVerifications, userNetworks } from '../src/db/schema';
+import { agentApplications, userNetworks } from '../src/db/schema';
 import { IdentityChecksService } from '../src/identity/identity-checks.service';
 import { NetworksService } from '../src/risk/networks.service';
 import { RiskFlagsService } from '../src/risk/risk-flags.service';
@@ -177,26 +177,27 @@ describe('network and same-face flags', () => {
   });
 
   describe('the same face', () => {
-    const customer = async () => {
-      const who = await signIn(t, 'customer', { unverified: true });
+    /** An agent applying: only agents check their ID. */
+    const applicant = async () => {
+      const who = await signIn(t, 'agent', { unapproved: true });
       await request(t.http).patch('/v1/me').set(who.headers).send({ firstName: 'Ada', lastName: 'Obi' }).expect(200);
       return who;
     };
     const checkId = async (who: Person, idNumber = uniqueNin()) => {
       await request(t.http)
-        .post('/v1/me/identity')
+        .post('/v1/agent/application/identity')
         .set(who.headers)
-        .send({ idType: 'nin', idNumber, consent: true })
+        .send({ idType: 'nin', idNumber, bvn: '22212345678', consent: true })
         .expect(200);
-      return (await request(t.http).post('/v1/me/identity/finish').set(who.headers).expect(200)).body;
+      return (await request(t.http).post('/v1/agent/application/identity/finish').set(who.headers).expect(200)).body;
     };
     const referenceOf = async (who: Person) =>
       (
         await t.db
-          .select({ reference: customerVerifications.reference })
-          .from(customerVerifications)
-          .where(eq(customerVerifications.userId, who.userId))
-      )[0]!.reference;
+          .select({ reference: agentApplications.identityReference })
+          .from(agentApplications)
+          .where(eq(agentApplications.userId, who.userId))
+      )[0]!.reference!;
     /** The identity provider says the next check's face was seen on these earlier checks. */
     const providerFinds = (related: NonNullable<IdentityResult['related']>) => {
       const real = FakeIdentityAdapter.prototype.identityResult;
@@ -210,9 +211,9 @@ describe('network and same-face flags', () => {
     };
 
     it("flags a face the provider found on another person's check with another ID, for verification", async () => {
-      const first = await customer();
+      const first = await applicant();
       await checkId(first);
-      const second = await customer();
+      const second = await applicant();
       providerFinds([{ reference: await referenceOf(first), face: true, idNumber: false }]);
       await checkId(second);
       const [flag] = await flagsFor({ person: second.userId }, 'verification');
@@ -221,30 +222,32 @@ describe('network and same-face flags', () => {
     });
 
     it("finds the account of an earlier check, after it started another and the day's attempts were forgotten", async () => {
-      const first = await customer();
+      const first = await applicant();
       await checkId(first);
       const earlier = await referenceOf(first);
       // It checked again since, under a new reference, and the attempts' list has been pruned.
       await t.db
-        .update(customerVerifications)
-        .set({ reference: `cid-${crypto.randomUUID()}` })
-        .where(eq(customerVerifications.userId, first.userId));
+        .update(agentApplications)
+        .set({ identityReference: `jid-${crypto.randomUUID()}` })
+        .where(eq(agentApplications.userId, first.userId));
       await t.db.execute(
         sql`update identity_attempts set created_at = now() - interval '3 days' where reference = ${earlier}`,
       );
       await t.app.get(IdentityChecksService).prune();
-      const second = await customer();
+      const second = await applicant();
       providerFinds([{ reference: earlier, face: true, idNumber: false }]);
       await checkId(second);
       expect((await flagsFor({ person: second.userId }, 'verification')).map((f) => f.kind)).toEqual(['same_face']);
     });
 
     it("ignores matches it can't tie to another account, and matches on the ID number alone", async () => {
-      const first = await customer();
+      const first = await applicant();
       await checkId(first);
-      const second = await customer();
+      const second = await applicant();
       providerFinds([
-        { reference: 'cid-not-ours', face: true, idNumber: false },
+        { reference: 'jid-not-ours', face: true, idNumber: false },
+        // A customer's check from when customers checked their ID: nothing ties it to an account now.
+        { reference: 'cid-from-before', face: true, idNumber: false },
         { reference: await referenceOf(first), face: false, idNumber: true },
       ]);
       await checkId(second);

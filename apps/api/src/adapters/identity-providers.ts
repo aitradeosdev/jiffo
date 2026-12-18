@@ -40,9 +40,8 @@ const TIMEOUT_MS = 20_000;
 /** An identity provider refused or failed a request. */
 export class IdentityProviderError extends Error {}
 
-/** Where the provider's page sends the person when they finish: back into their app. */
-export const identityDoneUrl = (ctx: ProviderContext, role: IdentityRequest['role']) =>
-  `${ctx.publicApiUrl}/v1/identity/done?for=${role}`;
+/** Where the provider's page sends the agent when they finish: back into the agent app. */
+export const identityDoneUrl = (ctx: ProviderContext) => `${ctx.publicApiUrl}/v1/identity/done?for=agent`;
 
 /** A legal name in one form, whatever parts the provider gives. */
 const legalNameOf = (parts: Array<string | null | undefined>) =>
@@ -195,7 +194,7 @@ export class SmileIdIdentityAdapter implements IdentityAdapter {
     form.append('notice_privacy_policy_url', this.privacyPolicyUrl);
     form.append('is_single_use', 'true');
     form.append('callback_url', `${this.ctx.publicApiUrl}/v1/webhooks/identity/smileid`);
-    form.append('redirect_url', identityDoneUrl(this.ctx, input.request.role));
+    form.append('redirect_url', identityDoneUrl(this.ctx));
     form.append('user_id', input.reference);
     form.append('partner_params', json({ reference: input.reference }));
     const res = await this.fetchImpl(`${this.base}/v3/smile_links`, {

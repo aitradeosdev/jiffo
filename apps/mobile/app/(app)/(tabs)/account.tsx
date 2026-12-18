@@ -9,7 +9,6 @@ import { useCountryConfig } from '@/api/useCountryConfig';
 import { useResource } from '@/api/useResource';
 import { useRealtimeEvent } from '@/realtime/realtime';
 import { VARIANT } from '@/config';
-import { useCustomerIdentity } from '@/identity/customer';
 import { useColors } from '@/theme/theme';
 import { fonts } from '@/theme/tokens';
 import { Text } from '@/ui/kit';
@@ -135,12 +134,6 @@ export default function Account() {
         </>
       ) : null}
 
-      {agent ? null : (
-        <View style={styles.menu}>
-          <CustomerIdRow />
-        </View>
-      )}
-
       {agent ? (
         <View style={styles.menu}>
           <MenuRow icon="tune" label="Errand preferences" onPress={() => router.push('/preferences')} />
@@ -185,21 +178,6 @@ function Stat({ value, label }: { value: string; label: string }) {
       </Text>
     </View>
   );
-}
-
-/** The customer's identity check: verified, being checked, or still to do. */
-function CustomerIdRow() {
-  const { identity } = useCustomerIdentity();
-  // Left out where the country doesn't ask for the check, unless the customer already passed one.
-  if (identity && identity.required === false && identity.status !== 'verified') return null;
-  const label = !identity
-    ? 'Your ID'
-    : identity.status === 'verified'
-      ? 'ID verified'
-      : identity.status === 'checking' || identity.status === 'review'
-        ? 'ID being checked'
-        : 'Verify your ID';
-  return <MenuRow icon="verified" label={label} onPress={() => router.push('/verify')} />;
 }
 
 /** The emergency button, at any time, on no errand (docs/security-plan.md, E9). */

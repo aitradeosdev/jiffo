@@ -2,58 +2,28 @@ import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { customerVerifications, deposits, fixedAccounts } from '../src/db/schema';
-import {
-  adminAs,
-  balanceOf,
-  createTestApp,
-  deliverWebhook,
-  signIn,
-  type Person,
-  type TestApp,
-  approved,
-} from './helpers';
+import { deposits } from '../src/db/schema';
+import { adminAs, balanceOf, createTestApp, deliverWebhook, signIn, type Person, type TestApp } from './helpers';
 
-/** Abuse cases for top-ups: forged routes, unknown references, races, and own account numbers. */
+/** Abuse cases for top-ups: forged routes, unknown references and races. */
 describe('top-ups under abuse', () => {
   let t: TestApp;
-  let owner: Awaited<ReturnType<typeof adminAs>>;
   let finance: Awaited<ReturnType<typeof adminAs>>;
-  let original: { settings: { topUps: { oneTimeAccount: boolean; fixedAccount: boolean } } };
 
   beforeAll(async () => {
     t = await createTestApp();
-    [owner, finance] = await Promise.all([adminAs(t, 'owner'), adminAs(t, 'finance')]);
-    original = (await request(t.http).get('/v1/admin/settings?country=NG').set(owner.headers).expect(200)).body;
-    await topUps(true, true);
+    finance = await adminAs(t, 'finance');
   });
-  afterAll(async () => {
-    await topUps(original.settings.topUps.oneTimeAccount, original.settings.topUps.fixedAccount);
-    await t.close();
-  });
-
-  async function topUps(oneTimeAccount: boolean, fixedAccount: boolean) {
-    const now = (await request(t.http).get('/v1/admin/settings?country=NG').set(owner.headers).expect(200)).body;
-    const settings = structuredClone(now.settings);
-    settings.topUps = { oneTimeAccount, fixedAccount };
-    expect(
-      (
-        await approved(t, 'owner', (h) =>
-          request(t.http)
-            .post('/v1/admin/settings?country=NG')
-            .set(h)
-            .send({ basedOn: now.version, settings, note: 'Ways to add money for a test' }),
-        )
-      ).status,
-    ).toBe(200);
-  }
-  const alertsOf = async (kind: string) =>
+  afterAll(() => t.close());
+  /** Open alerts of a kind about one reference: tests running alongside raise their own. */
+  const alertsOf = async (kind: string, reference: string) =>
     (
       (await request(t.http).get('/v1/admin/alerts?country=NG').set(finance.headers).expect(200)).body.alerts as Array<{
         kind: string;
+        message: string;
         resolvedAt: string | null;
       }>
-    ).filter((a) => a.kind === kind && !a.resolvedAt);
+    ).filter((a) => a.kind === kind && !a.resolvedAt && a.message.includes(reference));
   const deposit = (who: Person, body: Record<string, unknown> = {}) =>
     request(t.http)
       .post('/v1/wallet/deposits')
@@ -65,8 +35,8 @@ describe('top-ups under abuse', () => {
     return who;
   }
 
-  describe('the own-account route', () => {
-    it('checks one of our one-time references the one-time way, whatever route it came by', async () => {
+  describe('a charge dressed as a transfer into an own account number', () => {
+    it('is checked as the one-time top-up its reference names, and credited once', async () => {
       const who = await customer();
       const res = await deposit(who).expect(201);
       const [row] = await t.db.select().from(deposits).where(eq(deposits.id, res.body.id));
@@ -88,10 +58,9 @@ describe('top-ups under abuse', () => {
   describe('unknown references', () => {
     it('raises an alert for a paid top-up nobody here knows, and only once the provider confirms it', async () => {
       // Never paid: nothing to look at.
-      await deliverWebhook(t, t.payments.webhook('charge.success', { id: 78, reference: `jd-${randomUUID()}` })).expect(
-        200,
-      );
-      expect(await alertsOf('deposit_unknown')).toHaveLength(0);
+      const unpaid = `jd-${randomUUID()}`;
+      await deliverWebhook(t, t.payments.webhook('charge.success', { id: 78, reference: unpaid })).expect(200);
+      expect(await alertsOf('deposit_unknown', unpaid)).toHaveLength(0);
       // Paid at the provider, but no top-up here has that reference.
       const reference = `jd-${randomUUID()}`;
       await t.payments.createTransferDeposit({
@@ -100,7 +69,7 @@ describe('top-ups under abuse', () => {
         expiresAt: new Date(Date.now() + 30 * 60_000),
       });
       await deliverWebhook(t, t.payments.pay(reference)).expect(200);
-      expect(await alertsOf('deposit_unknown')).not.toHaveLength(0);
+      expect(await alertsOf('deposit_unknown', reference)).toHaveLength(1);
     });
   });
 
@@ -122,43 +91,6 @@ describe('top-ups under abuse', () => {
       expect(created.length + waiting.length).toBe(10);
       expect(new Set(created.map((r) => r.body.id)).size).toBe(1);
       expect(await t.db.select().from(deposits).where(eq(deposits.userId, who.userId))).toHaveLength(1);
-    });
-  });
-
-  describe('own account numbers', () => {
-    it('are asked for only in the name on the verified ID', async () => {
-      const who = await customer();
-      await t.db
-        .update(customerVerifications)
-        .set({ legalName: 'Chioma Adaeze Nwosu' })
-        .where(eq(customerVerifications.userId, who.userId));
-      const issue = () =>
-        request(t.http).post('/v1/wallet/fixed-account').set(who.headers).send({ bvn: '22212345678' });
-      // The profile says Ada Okafor: an invented name isn't sent to test the BVN against.
-      expect((await issue().expect(422)).body.error.code).toBe('name_not_on_id');
-      await request(t.http)
-        .patch('/v1/me')
-        .set(who.headers)
-        .send({ firstName: 'Chioma', lastName: 'Nwosu' })
-        .expect(200);
-      expect((await issue().expect(201)).body.accountName).toBe('Jiffo Chioma Nwosu');
-    });
-
-    it('take only a few failed tries a day, and say why in general terms', async () => {
-      const who = await customer();
-      const issue = (bvn: string) => request(t.http).post('/v1/wallet/fixed-account').set(who.headers).send({ bvn });
-      for (let i = 0; i < 3; i++) {
-        const failed = (await issue('22212340000').expect(201)).body;
-        expect(failed.status).toBe('failed');
-        // The provider's own words stay with support.
-        expect(failed.failureReason).not.toContain('BVN not found');
-      }
-      const blocked = await issue('22212345678');
-      expect(blocked.status).toBe(429);
-      expect(blocked.body.error.code).toBe('too_many_tries');
-      const [row] = await t.db.select().from(fixedAccounts).where(eq(fixedAccounts.userId, who.userId));
-      expect(row!.failureReason).toBe('BVN not found');
-      expect((await balanceOf(t, who)).balanceKobo).toBe(0);
     });
   });
 });

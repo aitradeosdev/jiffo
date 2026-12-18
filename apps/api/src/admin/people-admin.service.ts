@@ -33,7 +33,6 @@ import { securityOf } from './approvals.service';
 import { RealtimeGateway } from '../realtime/realtime.gateway';
 import { flaggedErrand } from '../risk/flagged';
 import { ApplicationsAdminService } from './applications-admin.service';
-import { IdChecksAdminService } from './id-checks-admin.service';
 import { containing, cursorOf, exactTime, idPrefix, parseCursor, phoneDigits } from './list-helpers';
 import { RankingService } from '../matching/ranking.service';
 import { MatchingStatsService } from './matching-stats.service';
@@ -60,7 +59,6 @@ export class PeopleAdminService {
     private readonly audit: AuditService,
     private readonly countries: CountriesService,
     private readonly applications: ApplicationsAdminService,
-    private readonly idChecks: IdChecksAdminService,
     private readonly realtime: RealtimeGateway,
     private readonly oversight: StaffOversightService,
     private readonly ranking: RankingService,
@@ -181,7 +179,6 @@ export class PeopleAdminService {
       payout,
       live,
       tiers,
-      identity,
     ] = await Promise.all([
       this.db
         .select({
@@ -280,7 +277,6 @@ export class PeopleAdminService {
       }),
       this.liveErrands(id),
       this.tierTerms(user.countryCode),
-      this.idChecks.detail(id),
     ]);
     const balance = (type: string) => Number(balances.find((b) => b.type === type)?.balance ?? 0);
     const isAgent = apps.some((a) => a.app === 'agent');
@@ -345,8 +341,6 @@ export class PeopleAdminService {
           }
         : null,
       customer: {
-        /** Their ID check: the provider's results and support's decision, never the ID or the selfie. */
-        identity,
         walletKobo: balance('customer_wallet'),
         rating: avg('agent'),
         stats: asCustomer,
@@ -453,12 +447,9 @@ export class PeopleAdminService {
   async reveal(admin: AdminContext, id: string) {
     const [person] = await this.db.select({ countryCode: users.countryCode }).from(users).where(eq(users.id, id));
     if (!person) throw notFound('person_not_found', 'Person not found');
-    const [application, identity] = await Promise.all([
-      this.applications.detail(id, true),
-      this.idChecks.detail(id, true),
-    ]);
+    const application = await this.applications.detail(id, true);
     // Nothing masked to show: no reveal to count or log.
-    if (!application && !identity) throw notFound('nothing_to_reveal', 'This person has no application or ID check');
+    if (!application) throw notFound('nothing_to_reveal', 'This person has no agent application');
     // The cap and the count are both the person's country's: each country sets its own (X10).
     const cap = (await securityOf(this.countries, person.countryCode)).dailyIdReveals;
     let refused = false;
@@ -505,7 +496,6 @@ export class PeopleAdminService {
             emergency: application.emergency,
           }
         : null,
-      identity: identity ? { legalName: identity.legalName, dateOfBirth: identity.dateOfBirth } : null,
     };
   }
 

@@ -143,8 +143,10 @@ describe('offers', () => {
       id: offer!.id,
       expiresAt: offer!.expiresAt.toISOString(),
       errand: { id: errand.id, urgent: true, feeKobo: 250_000, buy: false, stopCount: 2, scheduledFor: null },
-      customer: { firstName: 'Ada', verified: true, completedErrands: expect.any(Number) },
+      customer: { firstName: 'Ada', completedErrands: expect.any(Number) },
     });
+    // Customers don't check their ID, so none is called verified.
+    expect(shown.customer).not.toHaveProperty('verified');
     expect(shown.pickup.km).toBeGreaterThan(0.5);
     expect(shown.dropoff.km).toBeGreaterThan(shown.pickup.km);
     // What they'd earn, as the errand shows it to them, and how long is left by the server's clock.

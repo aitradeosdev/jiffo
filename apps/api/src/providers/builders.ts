@@ -88,14 +88,6 @@ export const moneyKey = (
   if (!ctx.production && !isTest) throw new Error(`This is a ${name} live key. Live keys are for production only.`);
   return key;
 };
-/** A fee admin typed in naira, as kobo; empty is none. Anything else is refused when the settings are saved. */
-const nairaFee = (v: string | undefined) => {
-  const text = optional(v)?.replace(/[₦,\s]/g, '');
-  if (!text) return 0;
-  const naira = Number(text);
-  if (!Number.isFinite(naira) || naira < 0 || naira > 100_000) throw new Error('The fee must be an amount in naira');
-  return Math.round(naira * 100);
-};
 
 /**
  * How each provider's adapter is made from the fields admin saved (secrets already decrypted). Every
@@ -110,17 +102,11 @@ export const BUILDERS: {
         moneyKey(v.secretKey!, ctx, (k) => k.includes('_TEST'), 'Flutterwave'),
         v.secretHash!,
         v.businessName!,
-        undefined,
-        undefined,
-        nairaFee(v.fixedAccountFee),
       ),
     paystack: (v, ctx) =>
       new PaystackPaymentsAdapter(
         moneyKey(v.secretKey!, ctx, isPaystackTestKey, 'Paystack'),
         providerUrl(v.baseUrl, isPaystackHost, 'Paystack'),
-        undefined,
-        optional(v.dedicatedBank),
-        nairaFee(v.fixedAccountFee),
       ),
   },
   sms: {

@@ -8,10 +8,9 @@
 - **Errands and disputes:** search every errand, read its full history (timeline, chat, photos, money), and settle disputes, the standard way or by splitting the money held. An urgent errand's page lists every offer of it in order: to whom, their place in the ranking, the score and its parts, how far and how long away they were, and what they did and when; and, once it was open to everyone, who was told.
 - **Matching** ([matching.md](matching.md), M15): for errands sent over the last day, week or month, per state and category, the median time to a first offer and to an agent accepting, offers per urgent errand, the share of urgent errands that opened to everyone (even if their fee was raised after) and the share that expired, and the pickup time the offer was ranked with against how long the agent took. Then the agents with the most offers: how many they accepted, declined and let run out, and their acceptance and completion rates. An agent's own page shows the same, with any pause on their offers.
 - **People:** customers and agents, with their activity and money; set agent tiers, suspend and reactivate accounts, and adjust balances.
-- **Applications:** agent applications by state. The ones whose checks didn't all pass wait in review, longest first; operations approves or declines each from the agent's page, seeing the provider's results and what the agent typed, never their documents. A decline's reason is shown to the agent.
-- **ID checks:** customers' ID checks by state. Those the provider couldn't settle wait in review, longest first; operations verifies or declines each from the customer's page (never with an ID another customer holds), or reopens a declined one so they can check again. The decline's reason is shown to the customer. The providers page says which IDs each identity provider checks.
-- **Money:** what Jiffo holds, earns and pays providers (net revenue), top-ups by way of paying in, customers' own account numbers and what issuing them cost, withdrawals and the nightly check against the payment provider.
-- **Settings:** prices, fees, commission, timers, limits and identity rules as versioned settings, plus categories and states. Identity has a switch each for customers' and agents' ID checks (docs/security/controls.md, Identity checks). Sign-in codes can be switched to Test per country (Settings, Security): no texts are sent and the app shows each code, and every page warns while one is on.
+- **Applications:** agent applications by state. The ones whose checks didn't all pass wait in review, longest first; operations approves or declines each from the agent's page, seeing the provider's results and what the agent typed, never their documents. A decline's reason is shown to the agent. The providers page says which IDs each identity provider checks. Customers don't check their ID, so only agents have one to review.
+- **Money:** what Jiffo holds, earns and pays providers (net revenue), top-ups, withdrawals and the nightly check against the payment provider.
+- **Settings:** prices, fees, commission, timers, limits and identity rules as versioned settings, plus categories and states. Identity has the switch for agents' ID checks (docs/security/controls.md, Identity checks). Sign-in codes can be switched to Test per country (Settings, Security): no texts are sent and the app shows each code, and every page warns while one is on.
 - **Places:** where Jiffo works, by country, state, city and area, and the prices and Matching values each sets (below).
 - **Team and audit log:** who can use the panel, and every change anyone made in it.
 
@@ -61,7 +60,7 @@ Jiffo works in areas, drawn in cities, in states, in a country.
 | Owner        | Everything, including the team, settings, providers and audit log  |
 | Operations   | Errands, disputes, the Risk and Safety queues, suspending accounts and agent tiers |
 | Disputes     | Settling disputes                                                  |
-| Verification | Agent applications, customers' ID checks and shared-account flags  |
+| Verification | Agent applications and shared-account flags                        |
 | Finance      | Money: refunds, wallet adjustments, payout accounts and the checks |
 | Safety       | The Safety queue, and suspending accounts that put people at risk  |
 | Support      | Look at everything, change nothing                                 |
@@ -113,7 +112,7 @@ Every change needs a reason of a few words, which the panel asks for beside it; 
 
 ## Personal details
 
-Applications and ID checks show legal names, dates of birth, home addresses and emergency contacts masked, as `A••• O•••` and the year of birth. Anyone with the reveal permission (every role but support) can show one person's full details with a reason, which goes in the audit log, and can search those lists by legal name. Each staff member can reveal up to 20 people a day in each country; owners change that in Settings, Security. Payout accounts waiting for review show the legal name in full only to finance and owners, who compare it with the bank's. ID numbers and selfies aren't stored, so there is nothing of them to show.
+Applications show legal names, dates of birth, home addresses and emergency contacts masked, as `A••• O•••` and the year of birth. Anyone with the reveal permission (every role but support) can show one person's full details with a reason, which goes in the audit log, and can search those lists by legal name. Each staff member can reveal up to 20 people a day in each country; owners change that in Settings, Security. Payout accounts waiting for review show the legal name in full only to finance and owners, who compare it with the bank's. ID numbers and selfies aren't stored, so there is nothing of them to show.
 
 ## Its own address
 

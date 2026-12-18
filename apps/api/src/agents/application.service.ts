@@ -36,7 +36,6 @@ export const CHECK_LABELS: Record<string, string> = {
 const IDENTITY_CHECKS: string[] = [...ID_TYPE_KEYS, 'selfie', 'id_type', 'duplicate'];
 /** The check an application started, as the identity service takes it. */
 const requestOf = (app: Application): IdentityRequest => ({
-  role: 'agent',
   idType: (app.identityIdType ?? 'nin') as IdType,
   withBvn: app.identityWithBvn,
 });
@@ -59,7 +58,7 @@ export class AgentApplicationService implements IdentityOwner {
     private readonly holds: WithdrawalHoldsService,
     private readonly risk: RiskFlagsService,
   ) {
-    checks.register('agent', this);
+    checks.register(this);
   }
 
   private async load(userId: string): Promise<Application> {
@@ -144,7 +143,7 @@ export class AgentApplicationService implements IdentityOwner {
       prefs: profile.length > 0,
       learn: app.termsAcceptedAt !== null,
     };
-    const options = this.checks.options('agent', settings.identity);
+    const options = this.checks.options(settings.identity);
     return {
       status: app.status,
       steps,
@@ -211,7 +210,6 @@ export class AgentApplicationService implements IdentityOwner {
     // Earlier versions of the app send only a NIN.
     const idType = input.idType ?? (input.nin ? 'nin' : undefined);
     const started = await this.checks.start(
-      'agent',
       person,
       settings.identity,
       {

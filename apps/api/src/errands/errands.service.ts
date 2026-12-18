@@ -50,7 +50,6 @@ import { CustomerFundsLow, WalletService, type DisputeSplit } from '../money/wal
 import { AgentsService } from '../agents/agents.service';
 import { PresenceService, SHARE_STATES, TRAVEL_STATES } from '../agents/presence.service';
 import { AgentApplicationService } from '../agents/application.service';
-import { CustomerIdentityService } from '../identity/customer-identity.service';
 import { haversineMeters, MAPS, type MapsAdapter } from '../adapters/maps';
 import { EligibilityService } from '../matching/eligibility.service';
 import { MatchBlocksService } from '../matching/match-blocks.service';
@@ -211,7 +210,6 @@ export class ErrandsService implements OnModuleInit {
     private readonly uploads: UploadsService,
     private readonly presence: PresenceService,
     private readonly applications: AgentApplicationService,
-    private readonly customerIdentity: CustomerIdentityService,
     private readonly risk: RiskFlagsService,
     private readonly evidence: EvidenceService,
     private readonly eligibility: EligibilityService,
@@ -607,8 +605,6 @@ export class ErrandsService implements OnModuleInit {
   async create(auth: AuthContext, input: CreateErrandInput) {
     const [customer] = await this.db.select().from(users).where(eq(users.id, auth.userId));
     if (!customer?.firstName) throw conflict('profile_incomplete', 'Add your name before sending an errand');
-    // Every customer is verified, so agents know who they run errands for.
-    await this.customerIdentity.assertVerified(auth.userId);
     const country = customer.countryCode;
     const [{ version, settings: countrySettings }, served, category] = await Promise.all([
       this.countries.currentSettings(country),
