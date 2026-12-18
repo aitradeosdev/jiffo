@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { eq, sql } from 'drizzle-orm';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { deposits } from '../src/db/schema';
 import { adminAs, balanceOf, createErrand, createTestApp, deliverWebhook, fund, signIn, type TestApp } from './helpers';
 
@@ -20,6 +22,7 @@ describe('customers without an ID check', () => {
     [owner, finance] = await Promise.all([adminAs(t, 'owner'), adminAs(t, 'finance')]);
   });
   afterAll(() => t.close());
+  afterEach(() => vi.restoreAllMocks());
 
   it('add money and request errands as soon as they sign in', async () => {
     const customer = await signIn(t, 'customer');
@@ -75,6 +78,62 @@ describe('customers without an ID check', () => {
     const alerts = (await request(t.http).get('/v1/admin/alerts?country=NG').set(finance.headers).expect(200)).body
       .alerts as Array<{ kind: string; message: string }>;
     expect(alerts.some((a) => a.kind === 'deposit_unknown' && a.message.includes(reference))).toBe(true);
+  });
+
+  it("leave a payment into an account number from before to be sent again while it can't be confirmed", async () => {
+    const alertsAbout = async (reference: string) =>
+      (
+        (await request(t.http).get('/v1/admin/alerts?country=NG').set(finance.headers).expect(200)).body
+          .alerts as Array<{
+          kind: string;
+          message: string;
+        }>
+      ).filter((a) => a.kind === 'deposit_unknown' && a.message.includes(reference));
+    const reference = `T${randomUUID().replaceAll('-', '')}`;
+    await t.payments.createTransferDeposit({
+      reference,
+      amountKobo: 300_000,
+      expiresAt: new Date(Date.now() + 30 * 60_000),
+    });
+    const told = t.payments.webhook('charge.success', { id: 4_405, reference, channel: 'dedicated_nuban' });
+    // The provider can't be asked about it: answered as not done, so it delivers the webhook again later.
+    const verify = vi.spyOn(t.payments, 'verifyDeposit').mockRejectedValueOnce(new Error('connect ETIMEDOUT'));
+    expect((await deliverWebhook(t, told)).status).toBeGreaterThanOrEqual(500);
+    expect(verify).toHaveBeenCalledWith(reference);
+    // Not shown as paid yet: the same.
+    expect((await deliverWebhook(t, told)).status).toBeGreaterThanOrEqual(500);
+    expect(await alertsAbout(reference)).toHaveLength(0);
+    // Delivered again once the provider shows it paid: finance is told, once, and nothing is credited.
+    t.payments.pay(reference);
+    await deliverWebhook(t, told).expect(200);
+    await deliverWebhook(t, told).expect(200);
+    expect(await alertsAbout(reference)).toHaveLength(1);
+    expect(await t.db.select().from(deposits).where(eq(deposits.reference, reference))).toHaveLength(0);
+  });
+
+  it("aren't forgotten by the migration while a payments provider still has their own account numbers open", async () => {
+    const migration = readFileSync(resolve(__dirname, '../drizzle/0058_customers_without_id_check.sql'), 'utf8');
+    const guard = migration.split('--> statement-breakpoint')[0]!;
+    // The guard against own account numbers as the table held them, in a table of this test's own.
+    const run = (accounts: Array<[provider: string, status: string]>) =>
+      t.db.transaction(async (tx) => {
+        await tx.execute(
+          sql`create temp table fixed_accounts (provider text not null, status text not null) on commit drop`,
+        );
+        for (const [provider, status] of accounts) {
+          await tx.execute(sql`insert into fixed_accounts (provider, status) values (${provider}, ${status})`);
+        }
+        await tx.execute(sql.raw(guard));
+      });
+    await expect(run([['paystack', 'active']])).rejects.toThrow(/close each at its provider/i);
+    await expect(run([['flutterwave', 'pending']])).rejects.toThrow(/close each at its provider/i);
+    // The fake bank of development, and an account a provider never issued, leave nothing open anywhere.
+    await expect(
+      run([
+        ['fake', 'active'],
+        ['paystack', 'failed'],
+      ]),
+    ).resolves.toBeUndefined();
   });
 
   it('leave no ID check records or own account numbers behind', async () => {
