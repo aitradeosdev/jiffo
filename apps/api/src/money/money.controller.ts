@@ -4,9 +4,11 @@ import { Apps, AuthGuard, CurrentAuth } from '../auth/auth.guard';
 import { Signed } from '../auth/signed.guard';
 import type { AuthContext } from '../auth/auth.types';
 import { ZodBody } from '../common/zod-body';
+import { RateLimit } from '../common/rate-limit';
 import { ErrandId } from '../common/params';
 import { notFound } from '../common/errors';
 import { PushService } from '../push/push.service';
+import { PayWithBody } from '../errands/errand-input';
 import { formatNaira } from '@jiffo/shared';
 import { DepositsService } from './deposits.service';
 import { PayoutsService } from './payouts.service';
@@ -28,7 +30,11 @@ const PayoutAccountBody = z.object({
   bankCode: z.string().min(2).max(10),
   accountNumber: z.string().regex(/^\d{10}$/, 'Account numbers are 10 digits'),
 });
-const TipBody = z.object({ amountKobo: Kobo.max(10_000_000) });
+const TipBody = z.object({
+  amountKobo: Kobo.max(10_000_000),
+  /** How to pay it: needed for an errand paid from the bank (payment_needed), else the way the errand was paid. */
+  pay: PayWithBody.optional(),
+});
 const Page = z.object({
   before: z.coerce.number().int().positive().optional(),
   limit: z.coerce.number().int().min(1).max(100).default(30),
@@ -110,7 +116,9 @@ export class MoneyController {
     return this.payouts.setAccount(auth, body.bankCode, body.accountNumber);
   }
 
+  /** Each can cost a call to the payments provider: a card charge, or an account number to transfer to. */
   @Post('errands/:id/tip')
+  @RateLimit('paid')
   @Apps('customer')
   @HttpCode(201)
   async tip(
@@ -118,12 +126,15 @@ export class MoneyController {
     @Param('id', ErrandId) id: string,
     @Body(new ZodBody(TipBody)) body: z.infer<typeof TipBody>,
   ) {
-    const { agentId, amountKobo } = await this.wallet.tip(auth, id, body.amountKobo);
-    await this.push.notifyUser(agentId, 'agent', {
-      title: 'You got a tip',
-      body: `${formatNaira(amountKobo)} from your customer.`,
-      data: { type: 'wallet.tip', errandId: id },
-    });
+    const { agentId, amountKobo, told } = await this.wallet.tip(auth, id, body.amountKobo, body.pay);
+    // A tip paid by card or from the bank is told as its payment is recorded.
+    if (!told) {
+      await this.push.notifyUser(agentId, 'agent', {
+        title: 'You got a tip',
+        body: `${formatNaira(amountKobo)} from your customer.`,
+        data: { type: 'wallet.tip', errandId: id },
+      });
+    }
     return { amountKobo };
   }
 }

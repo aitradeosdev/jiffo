@@ -25,6 +25,7 @@ import {
   AGENT_TIERS,
   APPROVAL_KINDS,
   APPROVAL_STATUSES,
+  PAY_WITH,
   RISK_FLAG_KINDS,
   RISK_FLAG_STATUSES,
   RISK_QUEUES,
@@ -712,12 +713,11 @@ export const errands = pgTable(
     openedToEveryoneAt: timestamp('opened_to_everyone_at', { withTimezone: true }),
     itemAmountKobo: kobo('item_amount_kobo'),
     /**
-     * How the customer pays for it: from their wallet, or with a saved card, charged when an agent accepts and
-     * whenever the errand needs more (a higher price, the item amount, a tip).
+     * How the customer pays for it: from their wallet; with a saved card, charged when an agent accepts and
+     * whenever the errand needs more (a higher price, the item amount, a tip); or from their bank (transfer, ussd),
+     * paid before it goes out, and for anything more when the customer is asked.
      */
-    payWith: text('pay_with', { enum: ['wallet', 'card'] })
-      .notNull()
-      .default('wallet'),
+    payWith: text('pay_with', { enum: PAY_WITH }).notNull().default('wallet'),
     /** The card it is paid with. The customer can change it when a charge is turned down. */
     cardId: uuid('card_id').references(() => paymentCards.id),
     scheduledFor: timestamp('scheduled_for', { withTimezone: true }),
@@ -1152,7 +1152,25 @@ export const paymentCards = pgTable(
 );
 
 export const PAYMENT_PURPOSES = ['card_check', 'errand', 'tip'] as const;
-export const PAYMENT_METHODS = ['checkout', 'card'] as const;
+export const PAYMENT_METHODS = ['checkout', 'card', 'transfer', 'ussd'] as const;
+
+/** What a customer paying from their bank is given: an account number to transfer to, or a code to dial. */
+export type BankInstructions =
+  | { method: 'transfer'; accountNumber: string; accountName: string; bankName: string }
+  | { method: 'ussd'; code: string; bankName: string };
+
+/** The errand changes a customer can pay for when they make them. */
+export const PAID_CHANGES = ['lock_item_amount', 'accept_offer', 'raise_fee'] as const;
+
+/**
+ * The change to an errand a payment was made for, as the customer asked for it: made once the money is in, if
+ * the errand is still as it was then (`version`).
+ */
+export interface PaymentIntent {
+  event: (typeof PAID_CHANGES)[number];
+  version: number;
+  data: Record<string, unknown>;
+}
 
 /**
  * Money a customer pays through the payments provider, other than the wallet top-ups of before (deposits).
@@ -1176,7 +1194,10 @@ export const payments = pgTable(
     /** The address the provider has for the customer: made from their id, and the same on every charge of a card. */
     email: text('email').notNull(),
     purpose: text('purpose', { enum: PAYMENT_PURPOSES }).notNull(),
-    /** checkout: on the provider's own page. card: a saved card charged by its token. */
+    /**
+     * checkout: on the provider's own page. card: a saved card charged by its token. transfer and ussd: from the
+     * customer's bank, to a one-time account number or by a code they dial, as `instructions` say.
+     */
     method: text('method', { enum: PAYMENT_METHODS }).notNull(),
     /** The errand it pays toward, or tips on. */
     errandId: uuid('errand_id').references(() => errands.id),
@@ -1203,6 +1224,14 @@ export const payments = pgTable(
     failureReason: text('failure_reason'),
     /** The app's key for the request, so a repeated tap starts one payment. */
     requestKey: text('request_key'),
+    /** A USSD payment's bank, by the provider's code for it. */
+    bank: text('bank'),
+    /** Paid from the bank: what the customer was given to pay with. Null while it is being asked for. */
+    instructions: jsonb('instructions').$type<BankInstructions>(),
+    /** When the account number a transfer goes to stops taking money. */
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    /** The change to the errand it pays for, made once the money is in. */
+    intent: jsonb('intent').$type<PaymentIntent>(),
     createdAt: createdAt(),
     completedAt: timestamp('completed_at', { withTimezone: true }),
   },

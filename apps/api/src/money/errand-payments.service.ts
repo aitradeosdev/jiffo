@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { and, eq, isNotNull, isNull } from 'drizzle-orm';
+import { formatNaira } from '@jiffo/shared';
 import { DB, type Db, type Tx } from '../db/database.module';
-import { errands, paymentCards, payments } from '../db/schema';
+import { errands, paymentCards, payments, type BankInstructions, type PaymentIntent } from '../db/schema';
 import type { CardCharge, PaymentsAdapter } from '../adapters/payments';
-import { ApiError, conflict, unavailable } from '../common/errors';
+import { ApiError, conflict, unavailable, unprocessable } from '../common/errors';
+import { APP_CONFIG, type AppConfig } from '../config/app-config';
+import { CountriesService } from '../countries/countries.service';
 import { ProvidersService } from '../providers/providers.service';
 import { cardExpired } from './cards.service';
 import { errandPaid } from './errand-money';
@@ -25,6 +28,63 @@ export type ChargeOutcome =
   | { status: 'busy' }
   /** The provider's answer didn't come: the payments run finds out how it went. */
   | { status: 'unknown' };
+
+type PaymentRow = typeof payments.$inferSelect;
+
+/** How the customer pays for something an errand needs: a saved card, or from their bank. */
+export type PayChoice = { method: 'card'; cardId?: string } | { method: 'transfer' } | { method: 'ussd'; bank: string };
+
+/** How asking the customer's bank for a payment went. */
+export type BankOutcome =
+  /** Asked for: the customer pays as `payment.instructions` say, and it is recorded once the money is in. */
+  | { status: 'waiting'; payment: PaymentRow }
+  /** The errand moved on, or money reached it, since it was found short: nothing was asked for. Look again. */
+  | { status: 'changed' }
+  /** The same payment is being asked for this moment. */
+  | { status: 'busy' };
+
+/** A payment being asked for that has had no answer this long never got one: it gives way to a new one. */
+const ASKING_FOR_MS = 60_000;
+/** An account number with less time left than this isn't given out again: a new one is asked for. */
+const ACCOUNT_LEFT_MS = 5 * 60_000;
+
+/** A payment from the customer's bank, as they are shown it: how much, what for, and how to pay it. */
+export function bankPaymentView(p: PaymentRow) {
+  const i = p.instructions;
+  return {
+    reference: p.reference,
+    method: p.method as 'transfer' | 'ussd',
+    purpose: p.purpose as 'errand' | 'tip',
+    amountKobo: p.amountKobo,
+    /** The change to the errand it pays for, made once the money is in. */
+    for: p.intent?.event ?? null,
+    expiresAt: p.expiresAt,
+    transfer:
+      i?.method === 'transfer'
+        ? { accountNumber: i.accountNumber, accountName: i.accountName, bankName: i.bankName }
+        : null,
+    ussd: i?.method === 'ussd' ? { code: i.code, bankName: i.bankName } : null,
+  };
+}
+export type BankPaymentView = ReturnType<typeof bankPaymentView>;
+
+/** Something the customer asked for needs money they haven't paid, and there's no card to charge for it. */
+export const paymentNeeded = (shortKobo: number) =>
+  conflict('payment_needed', `This needs ${formatNaira(shortKobo)} more. Choose how to pay it.`, { shortKobo });
+
+/** Asked of the customer's bank: what they asked for goes ahead once the money is in. */
+export const paymentPending = (payment: PaymentRow) =>
+  conflict(
+    'payment_pending',
+    payment.method === 'ussd'
+      ? `Dial the code to pay ${formatNaira(payment.amountKobo)}. It goes ahead once the money is in.`
+      : `Transfer ${formatNaira(payment.amountKobo)} to the account shown. It goes ahead once the money is in.`,
+    { payment: bankPaymentView(payment) },
+  );
+
+const sameIntent = (a: PaymentIntent | null, b: PaymentIntent | null) =>
+  a === b ||
+  (!!a && !!b && a.event === b.event && a.version === b.version && JSON.stringify(a.data) === JSON.stringify(b.data));
 
 /** What a customer is told for a card turned down before it reached their bank. */
 const DECLINED: Record<string, string> = {
@@ -66,9 +126,11 @@ export class ErrandPaymentsService {
 
   constructor(
     @Inject(DB) private readonly db: Db,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
     private readonly ledger: LedgerService,
     private readonly providers: ProvidersService,
     private readonly payments: PaymentsService,
+    private readonly countries: CountriesService,
   ) {}
 
   /** What an errand paid by card holds toward itself, not in its escrows. */
@@ -182,13 +244,13 @@ export class ErrandPaymentsService {
       return { status: 'unknown' };
     }
     if (result.status === 'failed') {
-      await this.close(payment.id, 'declined');
+      await this.closeOpen(payment.id, 'declined');
       return { status: 'declined', reason: result.reason ?? 'declined' };
     }
     if (result.status === 'pending' && result.actionUrl) {
       if (!input.present) {
         // Nobody is there to confirm it with the bank, so it never goes through.
-        await this.close(payment.id, 'needs_action');
+        await this.closeOpen(payment.id, 'needs_action');
         return { status: 'declined', reason: 'needs_action' };
       }
       await this.db.update(payments).set({ checkoutUrl: result.actionUrl }).where(eq(payments.id, payment.id));
@@ -205,6 +267,127 @@ export class ErrandPaymentsService {
     return { status: 'unknown' };
   }
 
+  /**
+   * Asks the payments provider for a payment from the customer's bank toward an errand: an account number to
+   * transfer `amountKobo` to, or a code to dial from `bank`. `seen` is the errand as the caller found it: asked for
+   * only while it still stands. The same payment asked for again (same amount, purpose and change, still open) is
+   * the one given before, so nobody is given a second account after sending money to the first. `intent`: the
+   * change it pays for, made once the money is in.
+   */
+  async startFromBank(input: {
+    errandId: string;
+    purpose: 'errand' | 'tip';
+    method: 'transfer' | 'ussd';
+    bank?: string;
+    amountKobo: number;
+    seen: { version: number; paidKobo: number };
+    intent: PaymentIntent | null;
+  }): Promise<BankOutcome> {
+    // One provider for the whole step: a switch in between must not record another than the one asked.
+    const via = this.providers.current('payments');
+    let bankName: string | null = null;
+    if (input.method === 'ussd') {
+      const bank = (await via.ussdBanks()).find((b) => b.code === input.bank);
+      if (!bank) {
+        throw unprocessable(
+          'ussd_bank_not_supported',
+          "You can't pay from this bank by USSD. Choose another way to pay.",
+        );
+      }
+      bankName = bank.name;
+    }
+    type Claim = BankOutcome | { claimed: PaymentRow; countryCode: string };
+    const claim = await this.db.transaction(async (tx): Promise<Claim> => {
+      const [errand] = await tx.select().from(errands).where(eq(errands.id, input.errandId)).for('update');
+      if (!errand || errand.version !== input.seen.version) return { status: 'changed' };
+      const paidKobo = await this.ledger.balance(tx, errandPaid(errand.id), errand.countryCode);
+      if (paidKobo !== input.seen.paidKobo) return { status: 'changed' };
+      const open = await tx
+        .select()
+        .from(payments)
+        .where(
+          and(
+            eq(payments.errandId, errand.id),
+            eq(payments.status, 'pending'),
+            eq(payments.method, input.method),
+            eq(payments.purpose, input.purpose),
+            eq(payments.amountKobo, input.amountKobo),
+          ),
+        );
+      const now = Date.now();
+      for (const p of open) {
+        if ((p.bank ?? null) !== (input.bank ?? null) || !sameIntent(p.intent, input.intent)) continue;
+        if (!p.instructions) {
+          if (now - p.createdAt.getTime() < ASKING_FOR_MS) return { status: 'busy' };
+          // Its answer never came: nobody was given anything to pay it with.
+          await this.closeOpen(p.id, 'not_started', tx);
+          continue;
+        }
+        if (!p.expiresAt || p.expiresAt.getTime() - now > ACCOUNT_LEFT_MS) return { status: 'waiting', payment: p };
+      }
+      const [payment] = await tx
+        .insert(payments)
+        .values({
+          userId: errand.customerId,
+          countryCode: errand.countryCode,
+          provider: via.name,
+          reference: `je-${randomUUID()}`,
+          email: `${errand.customerId}@${this.config.PAYMENT_EMAIL_DOMAIN}`,
+          purpose: input.purpose,
+          method: input.method,
+          amountKobo: input.amountKobo,
+          errandId: errand.id,
+          bank: input.bank ?? null,
+          intent: input.intent,
+        })
+        .returning();
+      return { claimed: payment!, countryCode: errand.countryCode };
+    });
+    if (!('claimed' in claim)) return claim;
+
+    const { claimed: payment } = claim;
+    let instructions: BankInstructions;
+    let expiresAt: Date | null = null;
+    try {
+      if (input.method === 'transfer') {
+        const { settings } = await this.countries.currentSettings(claim.countryCode);
+        const account = await via.createTransferDeposit({
+          reference: payment.reference,
+          amountKobo: payment.amountKobo,
+          email: payment.email,
+          expiresAt: new Date(Date.now() + settings.timers.depositAccountMinutes * 60_000),
+        });
+        instructions = {
+          method: 'transfer',
+          accountNumber: account.accountNumber,
+          accountName: account.accountName,
+          bankName: account.bankName,
+        };
+        expiresAt = account.expiresAt;
+      } else {
+        const { code } = await via.startUssdPayment({
+          reference: payment.reference,
+          amountKobo: payment.amountKobo,
+          email: payment.email,
+          bank: input.bank!,
+        });
+        instructions = { method: 'ussd', code, bankName: bankName! };
+      }
+    } catch (error) {
+      // Nobody was given anything to pay it with, so nothing can arrive for it.
+      await this.closeOpen(payment.id, 'not_started');
+      this.logger.warn(`Bank payment ${payment.reference} not started: ${(error as Error).message}`);
+      if (error instanceof ApiError) throw error;
+      throw unavailable('payments_unavailable', 'Payments are not reachable right now. Try again shortly.');
+    }
+    const [row] = await this.db
+      .update(payments)
+      .set({ instructions, expiresAt })
+      .where(eq(payments.id, payment.id))
+      .returning();
+    return { status: 'waiting', payment: row! };
+  }
+
   /** The errand's card charge still going on, or (`waiting`) only one waiting for the customer's bank. */
   private pendingCharge(errandId: string, waiting = false) {
     return and(
@@ -215,8 +398,12 @@ export class ErrandPaymentsService {
     );
   }
 
-  private async close(paymentId: string, reason: 'declined' | 'needs_action') {
-    await this.db
+  private async closeOpen(
+    paymentId: string,
+    reason: 'declined' | 'needs_action' | 'not_started',
+    db: Db | Tx = this.db,
+  ) {
+    await db
       .update(payments)
       .set({ status: 'failed', failureReason: reason, completedAt: new Date() })
       .where(and(eq(payments.id, paymentId), eq(payments.status, 'pending')));

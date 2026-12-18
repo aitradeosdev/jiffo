@@ -3,6 +3,7 @@
 import { useActionState, useState } from 'react';
 import { SubmitButton } from '@/components/submit-button';
 import { buttonClass, inputClass, Notice } from '@/components/ui';
+import type { PayWith } from '@jiffo/shared';
 import { cardName, money, nairaToKobo } from '@/lib/format';
 import { actOnErrand, type ActState } from './actions';
 
@@ -39,8 +40,20 @@ export interface MoneyFacts {
   /** Item amount the agent sent but the customer never locked, if any: chargeable from the wallet. */
   chargeableKobo: number;
   customerBalanceKobo: number;
-  /** The card a card errand is charged to; null when it is paid from the wallet. */
+  /** How the errand is paid for: from the wallet, by card, or from the bank. */
+  paidWith: PayWith;
+  /** Paid toward the errand and not held: all that can be taken from a customer who paid from their bank. */
+  paidKobo: number;
+  /** The card a card errand is charged to; null when it is paid otherwise. */
   card: { brand: string; last4: string } | null;
+}
+
+/** Where a charge for items comes from. Nobody can be charged afresh who paid from their bank. */
+function chargedFrom(facts: MoneyFacts, naira: (kobo: number) => string) {
+  if (facts.paidWith === 'wallet') return `Their wallet holds ${naira(facts.customerBalanceKobo)}.`;
+  if (facts.paidWith === 'card')
+    return facts.card ? `Charged to their ${cardName(facts.card)}.` : 'Charged to their card.';
+  return `They paid from their bank, so only the ${naira(facts.paidKobo)} they paid and isn't held can be taken.`;
 }
 
 /** Naira for the inputs: whole when it can be, never with a currency sign. */
@@ -170,11 +183,7 @@ export function ActionsForm({
                   name="charge"
                   value={charge}
                   onChange={setCharge}
-                  hint={`Up to ${naira(facts.chargeableKobo)}, the amount they never locked. ${
-                    facts.card
-                      ? `Charged to their ${cardName(facts.card)}.`
-                      : `Their wallet holds ${naira(facts.customerBalanceKobo)}.`
-                  }`}
+                  hint={`Up to ${naira(facts.chargeableKobo)}, the amount they never locked. ${chargedFrom(facts, naira)}`}
                 />
               ) : (
                 <input type="hidden" name="charge" value="0" />

@@ -244,6 +244,18 @@ export class RefundsService {
     await this.db.update(refunds).set({ checkedAt: new Date() }).where(eq(refunds.id, refund.id));
     const seen = await via.verifyRefund(refund.providerRefundId);
     await this.apply(refund.id, seen.status, seen.reason ?? seen.status);
+    // A bank transfer's refund can't find its way back by itself: the provider holds it until it is given the
+    // customer's account, so somebody has to ask them for it now, not in two weeks.
+    if (seen.status === 'pending' && seen.needsAccount) {
+      const payment = await this.paymentOf(refund.paymentId);
+      await this.alerts.raise({
+        countryCode: refund.countryCode,
+        kind: 'refund_needs_account',
+        dedupeKey: refund.id,
+        message: `${refund.provider} is holding a refund of ${formatNaira(refund.amountKobo)} from payment ${payment.reference} until it is given the customer's bank account. Ask the customer for the account the money came from, and enter it on the refund in the ${refund.provider} dashboard.`,
+        data: { refundId: refund.id, paymentId: refund.paymentId, reference: payment.reference },
+      });
+    }
     if (seen.status === 'pending' && refund.sentAt && refund.sentAt.getTime() < Date.now() - SLOW_AFTER_MS) {
       const payment = await this.paymentOf(refund.paymentId);
       await this.alerts.raise({
@@ -284,6 +296,8 @@ export class RefundsService {
         .set({ status: 'processed', failureReason: null, completedAt: new Date() })
         .where(eq(refunds.id, locked.id));
     });
+    // Given the customer's account, it went: nothing more for anyone to do.
+    await this.alerts.settle(refund.countryCode, 'refund_needs_account', refund.id, 'The refund went through');
   }
 
   /**

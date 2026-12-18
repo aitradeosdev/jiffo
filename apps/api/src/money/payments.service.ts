@@ -1,7 +1,7 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { and, asc, count, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import { DB, type Db, type Tx } from '../db/database.module';
-import { TERMINAL_STATES } from '@jiffo/shared';
+import { TERMINAL_STATES, type ErrandState } from '@jiffo/shared';
 import { errands, paymentCards, payments, refunds } from '../db/schema';
 import { PaymentsProviderError, type CardDetails, type PaymentStatus } from '../adapters/payments';
 import { CountriesService } from '../countries/countries.service';
@@ -25,6 +25,13 @@ const BATCH = 50;
 
 type PaymentRow = typeof payments.$inferSelect;
 
+/** A payment toward an errand, just recorded: the errand's state then, and whether it tipped the agent. */
+export interface ErrandPaymentRecorded {
+  payment: PaymentRow;
+  errandStatus: ErrandState;
+  tipped: boolean;
+}
+
 /** Serialises one customer's card changes: saving, removing and choosing the default. */
 export const lockCards = (tx: Tx, userId: string) =>
   tx.execute(sql`select pg_advisory_xact_lock(hashtext(${'card:' + userId}))`);
@@ -46,10 +53,13 @@ export class PaymentsService {
     private readonly refunds: RefundsService,
   ) {}
 
-  /** Told when an errand's payment is recorded, so an errand waiting for it goes back to agents (ErrandsService). */
-  private errandPaid?: (errandId: string) => Promise<unknown>;
+  /**
+   * Told when a payment toward an errand is recorded (ErrandsService): an errand waiting for it goes out to agents,
+   * the change it was paid for is made, and an agent tipped is told.
+   */
+  private errandPaid?: (recorded: ErrandPaymentRecorded) => Promise<unknown>;
 
-  whenErrandPaid(handler: (errandId: string) => Promise<unknown>) {
+  whenErrandPaid(handler: (recorded: ErrandPaymentRecorded) => Promise<unknown>) {
     this.errandPaid = handler;
   }
 
@@ -120,7 +130,7 @@ export class PaymentsService {
       if (errand && TERMINAL_STATES.has(errand.status)) {
         await refundErrandPaid(tx, this.ledger, { errand, currency, key: `payment:${locked.id}:refund` });
       }
-      return { payment: row!, refundId: done.refundId, errandStatus: errand?.status ?? null };
+      return { payment: row!, refundId: done.refundId, errandStatus: errand?.status ?? null, tipped: done.tipped };
     });
     if (!recorded) {
       const [now] = await this.db.select().from(payments).where(eq(payments.id, payment.id));
@@ -133,10 +143,10 @@ export class PaymentsService {
         .send(refundId)
         .catch((error: Error) => this.logger.warn(`Refund ${refundId} not sent yet: ${error.message}`));
     }
-    if (recorded.errandStatus === 'awaiting_payment' && payment.errandId) {
-      const errandId = payment.errandId;
-      await this.errandPaid?.(errandId).catch((error: Error) =>
-        this.logger.warn(`Errand ${errandId} not put back after its payment: ${error.message}`),
+    if (recorded.errandStatus && payment.errandId) {
+      const { errandStatus, tipped } = recorded;
+      await this.errandPaid?.({ payment: recorded.payment, errandStatus, tipped }).catch((error: Error) =>
+        this.logger.warn(`Errand ${payment.errandId} not updated after its payment: ${error.message}`),
       );
     }
     return { payment: recorded.payment, seen: 'success' };
@@ -169,10 +179,13 @@ export class PaymentsService {
         reason: 'card_check',
       })
       .returning({ id: refunds.id });
-    return { cardId: saved.cardId, failureReason: saved.reason, refundId: refund!.id };
+    return { cardId: saved.cardId, failureReason: saved.reason, refundId: refund!.id, tipped: false };
   }
 
-  /** Paid toward an errand: kept with it (errand_paid) for its escrows to take, the provider's fee Jiffo's. A tip goes on to the agent. */
+  /**
+   * Paid toward an errand, by card or from the bank: kept with it (errand_paid) for its escrows to take, the
+   * provider's fee Jiffo's. A tip goes on to the agent; a second tip stays, to go back with the rest.
+   */
   private async recordErrandPayment(
     tx: Tx,
     payment: PaymentRow,
@@ -183,7 +196,7 @@ export class PaymentsService {
   ) {
     await this.ledger.post(tx, {
       key: `payment:${payment.id}`,
-      kind: 'card_payment',
+      kind: payment.method === 'card' ? 'card_payment' : 'bank_payment',
       countryCode: payment.countryCode,
       currency,
       errandId: errand.id,
@@ -193,8 +206,9 @@ export class PaymentsService {
         { debit: { type: 'provider_fees' }, credit: { type: 'provider_cash' }, amountKobo: seen.feesKobo },
       ],
     });
+    let tipped = false;
     if (payment.purpose === 'tip' && errand.agentId) {
-      await tipAgent(tx, this.ledger, {
+      tipped = await tipAgent(tx, this.ledger, {
         errand: { id: errand.id, countryCode: errand.countryCode, agentId: errand.agentId },
         from: errandPaid(errand.id),
         amountKobo: seen.amountKobo,
@@ -203,7 +217,7 @@ export class PaymentsService {
         holdHours,
       });
     }
-    return { cardId: payment.cardId, failureReason: null, refundId: null };
+    return { cardId: payment.cardId, failureReason: null, refundId: null, tipped };
   }
 
   /**

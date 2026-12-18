@@ -571,7 +571,7 @@ export class ErrandsAdminService {
       money: {
         heldFeeKobo: held.feeKobo,
         heldItemsKobo: held.itemsKobo,
-        /** Paid by card toward the errand and not held in its escrows: for its next change, or owed back. */
+        /** Paid by card or from the bank toward the errand and not held in its escrows: for its next change, or owed back. */
         paidKobo: paid,
         /** The card a card errand is charged to. */
         card,

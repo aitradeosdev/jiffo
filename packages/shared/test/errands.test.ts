@@ -6,6 +6,7 @@ import {
   ERRAND_STATES,
   isWaiting,
   nextState,
+  paidFromBank,
   TERMINAL_STATES,
   TransitionError,
   type Actor,
@@ -163,6 +164,13 @@ describe('errands paid by card', () => {
     expect(isWaiting('awaiting_payment')).toBe(true);
     expect(isWaiting('accepted')).toBe(false);
     expect(isWaiting('cancelled')).toBe(false);
+  });
+
+  it('takes payment before it goes out only from the bank, which nobody can charge again', () => {
+    expect(paidFromBank('transfer')).toBe(true);
+    expect(paidFromBank('ussd')).toBe(true);
+    expect(paidFromBank('card')).toBe(false);
+    expect(paidFromBank('wallet')).toBe(false);
   });
 
   it('leaves the payment events to the system', () => {

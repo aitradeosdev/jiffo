@@ -170,17 +170,26 @@ function noteFor(event: ErrandEvent, r: TransitionResult): Note | null {
         body: 'Jiffo support cancelled this errand before an agent took it. Anything you paid goes back to you.',
       };
     case 'payment_failed':
-      return r.record.reason === 'needs_action'
-        ? {
-            to: 'customer',
-            title: 'Confirm your payment',
-            body: 'An agent is ready, but your bank wants you to confirm the payment. Pay in the app to get them.',
-          }
-        : {
-            to: 'customer',
-            title: 'Your card was declined',
-            body: "An agent is ready, but your card didn't go through. Pay with another card to get them.",
-          };
+      if (r.record.reason === 'needs_action') {
+        return {
+          to: 'customer',
+          title: 'Confirm your payment',
+          body: 'An agent is ready, but your bank wants you to confirm the payment. Pay in the app to get them.',
+        };
+      }
+      // Paid from the bank, and short of what the errand now costs.
+      if (r.record.reason === 'not_paid') {
+        return {
+          to: 'customer',
+          title: 'Pay the rest to get your agent',
+          body: "An agent is ready, but what you've paid doesn't cover the errand. Pay the rest in the app to get them.",
+        };
+      }
+      return {
+        to: 'customer',
+        title: 'Your card was declined',
+        body: "An agent is ready, but your card didn't go through. Pay with another card to get them.",
+      };
     case 'payment_timeout':
       return {
         to: 'customer',
@@ -313,6 +322,29 @@ export class ErrandNotifier {
         data: { type: 'errand.raise_prompt', errandId: errand.id },
       })
       .catch((error: Error) => this.logger.warn(`Raise prompt for ${errand.id} failed: ${error.message}`));
+  }
+
+  /**
+   * A payment toward the errand was recorded. The errand may be just as it was (a tip, part of what was asked, a
+   * change that no longer stands), so its customer's screen is told to look again for what it still waits on.
+   */
+  paymentRecorded(errandId: string, customerId: string) {
+    this.realtime.toUser(customerId, 'customer', 'errand.payment', { errandId });
+  }
+
+  /** The customer's tip reached the agent: paid by card or from the bank, and now recorded. */
+  async tipped(errandId: string, amountKobo: number) {
+    try {
+      const [errand] = await this.db.select({ agentId: errands.agentId }).from(errands).where(eq(errands.id, errandId));
+      if (!errand?.agentId) return;
+      await this.push.notifyUser(errand.agentId, 'agent', {
+        title: 'You got a tip',
+        body: `${formatNaira(amountKobo)} from your customer.`,
+        data: { type: 'wallet.tip', errandId },
+      });
+    } catch (error) {
+      this.logger.warn(`Tip push for ${errandId} failed: ${(error as Error).message}`);
+    }
   }
 
   /**
