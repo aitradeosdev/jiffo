@@ -69,8 +69,11 @@ describe('paying for errands with a card', () => {
     expect(choosePay(cards, 'transfer')).toEqual({ kind: 'transfer' });
     expect(choosePay(cards, 'ussd')).toEqual({ kind: 'ussd' });
     expect(choosePay([], 'transfer')).toEqual({ kind: 'transfer' });
-    // Still waiting for the cards: nothing is chosen yet, as for a card.
-    expect(choosePay(null, 'ussd')).toBeNull();
+    // Picked from the bank, it needs no card: chosen while the cards load, or if they can't be loaded.
+    expect(choosePay(null, 'ussd')).toEqual({ kind: 'ussd' });
+    expect(choosePay(null, 'transfer')).toEqual({ kind: 'transfer' });
+    // Anything else waits for the cards: one that can't be loaded is never swapped for paying now unasked.
+    expect(choosePay(null, 'a')).toBeNull();
   });
 
   it('says how long an unpaid errand waits in words', () => {

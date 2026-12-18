@@ -54,11 +54,12 @@ export type PayChoice =
 /**
  * How a new errand is paid: the card or bank way the customer picked, else their default card, else a bank
  * transfer, which needs nothing saved. A picked card that has since gone (removed, or expired) falls back the same
- * way. Null while the cards load.
+ * way. Without the cards (still loading, or not loaded), only a bank way the customer picked: null otherwise, so a
+ * card that couldn't be loaded is never swapped for paying now without them choosing it.
  */
 export function choosePay(cards: SavedCard[] | null, picked: string | null): PayChoice | null {
-  if (!cards) return null;
   if (picked === 'transfer' || picked === 'ussd') return { kind: picked };
+  if (!cards) return null;
   const usable = payableCards(cards);
   const card = usable.find((c) => c.id === picked) ?? usable[0];
   return card ? { kind: 'card', card } : { kind: 'transfer' };

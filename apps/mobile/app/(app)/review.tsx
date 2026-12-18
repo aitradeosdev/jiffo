@@ -41,8 +41,8 @@ export default function Review() {
   const [picking, setPicking] = useState<'way' | 'bank' | null>(null);
   // The bank a USSD payment is dialled from.
   const [ussdBank, setUssdBank] = useState<UssdBank | null>(null);
-  // Cards that can't be loaded leave a bank transfer: the customer can still pay, and pick again once they load.
-  const choice = choosePay(cards.data?.cards ?? (cards.error ? [] : null), picked);
+  // Until the cards load, only a bank way the customer picks: cards that can't be loaded leave them to choose.
+  const choice = choosePay(cards.data?.cards ?? null, picked);
   const byCard = choice?.kind === 'card';
   // Paid from the bank before it goes out to agents, and given back if none takes it.
   const byBank = choice?.kind === 'transfer' || choice?.kind === 'ussd';
@@ -155,7 +155,11 @@ export default function Review() {
       <Button kind="plain" label="Send it now instead" onPress={() => update({ scheduledFor: null })} />
     </View>
   ) : !choice ? (
-    <Button label="Checking your payment methods" loading />
+    cards.error ? (
+      <Button label="Choose how to pay" onPress={() => setPicking('way')} />
+    ) : (
+      <Button label="Checking your payment methods" loading />
+    )
   ) : choice.kind === 'ussd' && !ussdBank ? (
     <Button label="Choose your bank" onPress={() => setPicking('bank')} />
   ) : (
@@ -301,9 +305,9 @@ export default function Review() {
               ) : (
                 <PayLine
                   icon="paycard"
-                  title="Pay with"
-                  note="Checking your cards…"
-                  tone="ink3"
+                  title={cards.error ? 'Choose how to pay' : 'Pay with'}
+                  note={cards.error ? 'A card, a bank transfer or USSD' : 'Checking your cards…'}
+                  tone={cards.error ? 'urgent' : 'ink3'}
                   onPress={() => setPicking('way')}
                 />
               )}
