@@ -711,6 +711,15 @@ export const errands = pgTable(
      */
     openedToEveryoneAt: timestamp('opened_to_everyone_at', { withTimezone: true }),
     itemAmountKobo: kobo('item_amount_kobo'),
+    /**
+     * How the customer pays for it: from their wallet, or with a saved card, charged when an agent accepts and
+     * whenever the errand needs more (a higher price, the item amount, a tip).
+     */
+    payWith: text('pay_with', { enum: ['wallet', 'card'] })
+      .notNull()
+      .default('wallet'),
+    /** The card it is paid with. The customer can change it when a charge is turned down. */
+    cardId: uuid('card_id').references(() => paymentCards.id),
     scheduledFor: timestamp('scheduled_for', { withTimezone: true }),
     settingsVersion: integer('settings_version').notNull(),
     /** The agent's tier when they accepted. Commission and the earnings hold follow it, whatever admin changes later. */
@@ -968,6 +977,11 @@ export const LEDGER_ACCOUNT_TYPES = [
   'payouts_in_transit',
   /** Money owed back to customers through the payments provider, until it has reached them. */
   'refunds_in_transit',
+  /**
+   * An errand paid by card: what the customer has paid toward it that isn't held in its escrows now, such as
+   * the fee kept while it waits for its next agent. Whatever is left when the errand ends goes back to the card.
+   */
+  'errand_paid',
   'platform_revenue',
   'provider_cash',
   'provider_fees',
@@ -1137,12 +1151,14 @@ export const paymentCards = pgTable(
   ],
 );
 
-export const PAYMENT_PURPOSES = ['card_check'] as const;
-export const PAYMENT_METHODS = ['checkout'] as const;
+export const PAYMENT_PURPOSES = ['card_check', 'errand', 'tip'] as const;
+export const PAYMENT_METHODS = ['checkout', 'card'] as const;
 
 /**
  * Money a customer pays through the payments provider, other than the wallet top-ups of before (deposits).
  * card_check: the small payment on the provider's checkout that saves a card, given straight back.
+ * errand: paid toward an errand, kept with it (errand_paid) until its escrows take it; what is left at the end
+ * goes back. tip: a tip for the errand's agent.
  */
 export const payments = pgTable(
   'payments',
@@ -1160,8 +1176,10 @@ export const payments = pgTable(
     /** The address the provider has for the customer: made from their id, and the same on every charge of a card. */
     email: text('email').notNull(),
     purpose: text('purpose', { enum: PAYMENT_PURPOSES }).notNull(),
-    /** checkout: on the provider's own page. */
+    /** checkout: on the provider's own page. card: a saved card charged by its token. */
     method: text('method', { enum: PAYMENT_METHODS }).notNull(),
+    /** The errand it pays toward, or tips on. */
+    errandId: uuid('errand_id').references(() => errands.id),
     status: text('status', { enum: ['pending', 'succeeded', 'failed'] })
       .notNull()
       .default('pending'),
@@ -1171,14 +1189,16 @@ export const payments = pgTable(
     feesKobo: kobo('fees_kobo'),
     /** The provider's own id for the payment, which some providers' refunds need (Flutterwave's). */
     providerPaymentId: text('provider_payment_id'),
+    /** The provider's page the customer pays on, or confirms a card charge on when their bank asks. */
     checkoutUrl: text('checkout_url'),
     /** Where the provider's checkout sends the customer back to: the app, from an allow-list. */
     returnTo: text('return_to'),
-    /** The card saved from this payment. */
+    /** The card saved from this payment, or the saved card it charged. */
     cardId: uuid('card_id').references(() => paymentCards.id),
     /**
-     * Why it didn't do what it was for: declined or not_paid; or, for a card check that went through, why no
-     * card was saved (not_reusable, too_many_cards).
+     * Why it didn't do what it was for: declined, not_paid, needs_action (a card charge the bank wanted the
+     * customer to confirm, with nobody there to), or replaced (by another charge for the errand); or, for a card
+     * check that went through, why no card was saved (not_reusable, too_many_cards).
      */
     failureReason: text('failure_reason'),
     /** The app's key for the request, so a repeated tap starts one payment. */
@@ -1191,6 +1211,11 @@ export const payments = pgTable(
     uniqueIndex('payments_request_key_uq').on(t.userId, t.requestKey),
     index('payments_user_idx').on(t.userId, t.createdAt),
     index('payments_status_idx').on(t.status, t.createdAt),
+    index('payments_errand_idx').on(t.errandId, t.createdAt),
+    // One card charge at a time for an errand, so two agents accepting at once never charge it twice.
+    uniqueIndex('payments_errand_charge_uq')
+      .on(t.errandId)
+      .where(sql`${t.status} = 'pending' and ${t.method} = 'card'`),
   ],
 );
 
@@ -1211,7 +1236,7 @@ export const refunds = pgTable(
     /** The payment's provider: only it can give the money back. */
     provider: text('provider').notNull(),
     amountKobo: kobo('amount_kobo').notNull(),
-    /** Why it goes back: card_check for the payment that saved a card. */
+    /** Why it goes back: card_check for the payment that saved a card; errand for what an errand didn't use. */
     reason: text('reason').notNull(),
     /**
      * requested: not yet with the provider. pending: the provider has it. processed: back with the customer.

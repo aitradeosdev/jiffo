@@ -25,6 +25,8 @@ import { AgentsService } from '../agents/agents.service';
 import { ApiError, conflict, notFound, unprocessable } from '../common/errors';
 import type { AuthContext } from '../auth/auth.types';
 import { InsufficientFunds, LedgerService, accountKey, transfer, type AccountRef } from './ledger.service';
+import { errandPaid, NeedsFunding, refundErrandPaid, tipAgent } from './errand-money';
+import { chargeRefusal, ErrandPaymentsService } from './errand-payments.service';
 
 type ErrandRow = typeof errands.$inferSelect;
 
@@ -63,7 +65,9 @@ const itemEscrow = (errandId: string): AccountRef => ({ type: 'item_escrow', own
 const REVENUE: AccountRef = { type: 'platform_revenue' };
 
 /** Between accept and the end of an errand, its money sits in escrow. */
-const HOLDING_STATES = ERRAND_STATES.filter((s) => s !== 'requested' && !TERMINAL_STATES.has(s));
+const HOLDING_STATES = ERRAND_STATES.filter(
+  (s) => s !== 'requested' && s !== 'awaiting_payment' && !TERMINAL_STATES.has(s),
+);
 
 /** What each journal kind looks like in the wallet history. */
 const HISTORY_LABELS: Record<string, string> = {
@@ -89,6 +93,7 @@ export class WalletService {
     private readonly ledger: LedgerService,
     private readonly countries: CountriesService,
     private readonly agents: AgentsService,
+    private readonly errandPayments: ErrandPaymentsService,
   ) {}
 
   /** What is held for one errand right now: the fee with its service fee, and locked item money. */
@@ -109,7 +114,9 @@ export class WalletService {
   /**
    * Moves the errand's money for a state change, inside the errand's own transaction: the fee escrow
    * on accept and price changes, item escrow when the customer locks the item amount, refunds when an
-   * agent leaves or the errand ends unfinished, and the share-out at hand-off.
+   * agent leaves or the errand ends unfinished, and the share-out at hand-off. An errand paid by card takes
+   * from what was paid toward it, and gives back to it: short of what a change takes, NeedsFunding is thrown,
+   * so the card is charged and the change tried again; what is left when it ends goes back to the card.
    */
   async onErrandTransition(
     tx: Tx,
@@ -125,11 +132,23 @@ export class WalletService {
     const { before, after, event, settings, currency } = input;
     const base = { countryCode: after.countryCode, currency, errandId: after.id };
     const key = (what: string) => `errand:${after.id}:${what}:${after.version}`;
-    const customer = wallet(after.customerId);
+    const byCard = after.payWith === 'card';
+    const customer = byCard ? errandPaid(after.id) : wallet(after.customerId);
+    /** Posts money the customer pays in: from the card's payments when there are enough, else the card is charged. */
+    const takeIn = async (journal: Parameters<LedgerService['post']>[1]) => {
+      try {
+        await this.ledger.post(tx, journal);
+      } catch (error) {
+        if (byCard && error instanceof InsufficientFunds && error.accountType === 'errand_paid') {
+          throw new NeedsFunding(error.shortKobo, { version: before.version, paidKobo: error.details.balanceKobo });
+        }
+        throw error;
+      }
+    };
 
     if (event === 'accept') {
       try {
-        await this.ledger.post(tx, {
+        await takeIn({
           ...base,
           key: key('fee_lock'),
           kind: 'fee_lock',
@@ -144,7 +163,7 @@ export class WalletService {
 
     if (event === 'accept_offer') {
       const change = after.feeKobo + after.serviceFeeKobo - (before.feeKobo + before.serviceFeeKobo);
-      await this.ledger.post(tx, {
+      await takeIn({
         ...base,
         key: key('fee_adjust'),
         kind: 'fee_adjust',
@@ -159,7 +178,7 @@ export class WalletService {
     }
 
     if (event === 'lock_item_amount') {
-      await this.ledger.post(tx, {
+      await takeIn({
         ...base,
         key: key('items_lock'),
         kind: 'items_lock',
@@ -169,16 +188,22 @@ export class WalletService {
     }
 
     // The tier recorded when the agent accepted, so a later change by admin never alters this errand.
-    if (after.status === 'completed') return this.settle(tx, after, settings, currency, after.agentTier ?? input.tier);
+    if (after.status === 'completed') {
+      await this.settle(tx, after, settings, currency, after.agentTier ?? input.tier);
+      // Paid by card for a higher price that came down again: given back.
+      if (byCard) await refundErrandPaid(tx, this.ledger, { errand: after, currency, key: key('paid_refund') });
+      return;
+    }
 
-    // The agent left before starting, or the errand ended unfinished: whatever is held goes back.
+    // The agent left before starting, or the errand ended unfinished: whatever is held goes back. Paid by card,
+    // it stays with the errand for its next agent, and goes back to the card once the errand ends.
     const agentLeft = after.status === 'requested' && before.status === 'accepted';
-    if (agentLeft || after.status === 'cancelled' || after.status === 'expired') {
-      const [fee, items] = await Promise.all([
-        this.ledger.balance(tx, feeEscrow(after.id), after.countryCode),
-        this.ledger.balance(tx, itemEscrow(after.id), after.countryCode),
-      ]);
-      if (fee + items === 0) return;
+    const ended = after.status === 'cancelled' || after.status === 'expired';
+    if (!agentLeft && !ended) return;
+    // One after the other: a transaction's queries run on one connection.
+    const fee = await this.ledger.balance(tx, feeEscrow(after.id), after.countryCode);
+    const items = await this.ledger.balance(tx, itemEscrow(after.id), after.countryCode);
+    if (fee + items > 0) {
       await this.ledger.post(tx, {
         ...base,
         key: key('refund'),
@@ -186,6 +211,7 @@ export class WalletService {
         movements: [transfer(feeEscrow(after.id), customer, fee), transfer(itemEscrow(after.id), customer, items)],
       });
     }
+    if (ended && byCard) await refundErrandPaid(tx, this.ledger, { errand: after, currency, key: key('paid_refund') });
   }
 
   /**
@@ -198,13 +224,17 @@ export class WalletService {
     tx: Tx,
     errand: ErrandRow,
     split: DisputeSplit,
-    ctx: { settings: CountrySettings; currency: string; tier: AgentTier },
+    ctx: {
+      settings: CountrySettings;
+      currency: string;
+      tier: AgentTier;
+      /** The errand's version before it was settled, for a card charge to check it still stands. */
+      beforeVersion: number;
+    },
   ) {
     const { currency, tier } = ctx;
-    const [fee, items] = await Promise.all([
-      this.ledger.balance(tx, feeEscrow(errand.id), errand.countryCode),
-      this.ledger.balance(tx, itemEscrow(errand.id), errand.countryCode),
-    ]);
+    const fee = await this.ledger.balance(tx, feeEscrow(errand.id), errand.countryCode);
+    const items = await this.ledger.balance(tx, itemEscrow(errand.id), errand.countryCode);
     const refundKobo = fee - split.agentKobo - split.jiffoKobo;
     const itemsRefundKobo = items - split.itemsToAgentKobo;
     if (refundKobo < 0) {
@@ -228,7 +258,9 @@ export class WalletService {
       throw unprocessable('no_agent', 'This errand has no agent to pay');
     }
     const hold = holdsEarnings(tier);
-    const customer = wallet(errand.customerId);
+    // Paid by card: what goes back to the customer is taken off any charge for unlocked items first.
+    const byCard = errand.payWith === 'card';
+    const customer = byCard ? errandPaid(errand.id) : wallet(errand.customerId);
     try {
       await this.ledger.post(tx, {
         key: `errand:${errand.id}:settle`,
@@ -261,10 +293,17 @@ export class WalletService {
             ],
       });
     } catch (error) {
+      if (byCard && error instanceof InsufficientFunds && error.accountType === 'errand_paid') {
+        throw new NeedsFunding(error.shortKobo, { version: ctx.beforeVersion, paidKobo: error.details.balanceKobo });
+      }
       if (error instanceof InsufficientFunds) {
         throw conflict('customer_funds_low', "The customer's wallet doesn't hold that much. Charge less.");
       }
       throw error;
+    }
+    // Settled is the end of it: what a card paid and the errand didn't use goes back.
+    if (byCard) {
+      await refundErrandPaid(tx, this.ledger, { errand, currency, key: `errand:${errand.id}:settle:paid_refund` });
     }
     if (agentId && hold && split.agentKobo > 0) {
       await tx.insert(earningHolds).values({
@@ -281,10 +320,8 @@ export class WalletService {
   /** Hand-off: the item money goes to the agent untouched; the fee escrow is shared out. */
   private async settle(tx: Tx, errand: ErrandRow, settings: CountrySettings, currency: string, tier: AgentTier) {
     const agentId = errand.agentId!;
-    const [fee, items] = await Promise.all([
-      this.ledger.balance(tx, feeEscrow(errand.id), errand.countryCode),
-      this.ledger.balance(tx, itemEscrow(errand.id), errand.countryCode),
-    ]);
+    const fee = await this.ledger.balance(tx, feeEscrow(errand.id), errand.countryCode);
+    const items = await this.ledger.balance(tx, itemEscrow(errand.id), errand.countryCode);
     const split = splitFeeEscrow({
       feeKobo: errand.feeKobo,
       serviceFeeKobo: errand.serviceFeeKobo,
@@ -318,42 +355,57 @@ export class WalletService {
     }
   }
 
-  /** A tip after completion goes wholly to the agent, on the same timing as their earnings. */
+  /**
+   * A tip after completion goes wholly to the agent, on the same timing as their earnings: from the wallet, or
+   * charged to the card the errand was paid with.
+   */
   async tip(auth: AuthContext, errandId: string, amountKobo: number) {
     const [errand] = await this.db.select().from(errands).where(eq(errands.id, errandId));
     if (!errand || errand.customerId !== auth.userId) throw notFound('errand_not_found', 'Errand not found');
     if (errand.status !== 'completed' || !errand.agentId)
       throw conflict('tip_not_available', 'You can tip once the errand is complete');
+    const agentId = errand.agentId;
+    if (errand.payWith === 'card') {
+      if (await this.tipped(errand.id)) throw conflict('already_tipped', 'You already tipped on this errand');
+      const paidKobo = await this.errandPayments.paidFor(errand.id, errand.countryCode);
+      const outcome = await this.errandPayments.charge({
+        errandId: errand.id,
+        purpose: 'tip',
+        amountKobo,
+        seen: { version: errand.version, paidKobo },
+        present: true,
+      });
+      if (outcome.status !== 'paid') throw chargeRefusal(outcome);
+      // Recorded with the payment; a second tip that got there first is given back instead.
+      if (!(await this.tipped(errand.id))) throw conflict('already_tipped', 'You already tipped on this errand');
+      return { agentId, amountKobo };
+    }
     const [settings, { currency }, tier] = await Promise.all([
       this.countries.errandSettings(errand),
       this.countries.basics(errand.countryCode),
       errand.agentTier ?? this.agents.tier(errand.agentId),
     ]);
-    const hold = holdsEarnings(tier);
-    const agentId = errand.agentId;
-
-    const posted = await this.db.transaction(async (tx) => {
-      const done = await this.ledger.post(tx, {
-        key: `errand:${errand.id}:tip`,
-        kind: 'tip',
-        countryCode: errand.countryCode,
+    const posted = await this.db.transaction((tx) =>
+      tipAgent(tx, this.ledger, {
+        errand: { id: errand.id, countryCode: errand.countryCode, agentId },
+        from: wallet(auth.userId),
+        amountKobo,
         currency,
-        errandId: errand.id,
-        movements: [transfer(wallet(auth.userId), hold ? held(agentId) : available(agentId), amountKobo)],
-      });
-      if (done && hold) {
-        await tx.insert(earningHolds).values({
-          userId: agentId,
-          countryCode: errand.countryCode,
-          errandId: errand.id,
-          amountKobo,
-          availableAt: new Date(Date.now() + settings.timers.bronzePayoutHoldHours * HOUR_MS),
-        });
-      }
-      return done;
-    });
+        tier,
+        holdHours: settings.timers.bronzePayoutHoldHours,
+      }),
+    );
     if (!posted) throw conflict('already_tipped', 'You already tipped on this errand');
     return { agentId, amountKobo };
+  }
+
+  /** Whether the errand's agent was tipped. */
+  private async tipped(errandId: string) {
+    const [tip] = await this.db
+      .select({ id: journalEntries.id })
+      .from(journalEntries)
+      .where(eq(journalEntries.key, `errand:${errandId}:tip`));
+    return !!tip;
   }
 
   /* ---------- Held earnings ---------- */

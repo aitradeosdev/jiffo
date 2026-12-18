@@ -4,6 +4,7 @@ import { RECURRING_JOBS, type RecurringJobs } from '../timers/recurring-jobs';
 import { CardsController, PaymentReturnController } from './cards.controller';
 import { CardsService } from './cards.service';
 import { DepositsService } from './deposits.service';
+import { ErrandPaymentsService } from './errand-payments.service';
 import { LedgerService } from './ledger.service';
 import { MoneyController } from './money.controller';
 import { PaymentsService } from './payments.service';
@@ -27,6 +28,7 @@ import { WithdrawalHoldsService } from './withdrawal-holds.service';
     RefundsService,
     PaymentsService,
     CardsService,
+    ErrandPaymentsService,
   ],
   exports: [
     LedgerService,
@@ -38,6 +40,7 @@ import { WithdrawalHoldsService } from './withdrawal-holds.service';
     RefundsService,
     PaymentsService,
     CardsService,
+    ErrandPaymentsService,
   ],
 })
 export class MoneyModule implements OnModuleInit {

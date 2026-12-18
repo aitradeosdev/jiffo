@@ -8,6 +8,7 @@ import { Button, Field, Text } from '@/ui/kit';
 import { Badge, Icon } from '@/ui/parts';
 import { Lines, PinBody, type ErrandActions } from './trip';
 import { approvalLine } from './release';
+import { AnotherCard } from '@/payments/another-card';
 import type { ErrandView } from './types';
 
 /**
@@ -42,6 +43,7 @@ export function CustomerCards({
           {actions.actionError}
         </Text>
       ) : null}
+      {actions.declined && actions.payWithCard ? <AnotherCard errand={errand} onPick={actions.payWithCard} /> : null}
       {/* A new price or the item amount the wallet can't cover: offer the top-up it needs. */}
       {shortKobo && shortKobo > 0 ? (
         <Button

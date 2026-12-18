@@ -143,6 +143,26 @@ describe('unreachable customers', () => {
   });
 });
 
+describe('errands paid by card', () => {
+  it('takes an errand off the board while its card is turned down, and puts it back once paid', () => {
+    expect(run([['payment_failed', 'system']])).toBe('awaiting_payment');
+    expect(run([['payment_received', 'system']], 'awaiting_payment')).toBe('requested');
+    expect(run([['payment_timeout', 'system']], 'awaiting_payment')).toBe('expired');
+  });
+
+  it('lets only the customer cancel, or support close it, while it waits for payment', () => {
+    expect(allowedEvents('awaiting_payment', ctx('customer'))).toEqual(['cancel']);
+    expect(allowedEvents('awaiting_payment', ctx('agent'))).toEqual([]);
+    expect(nextState('awaiting_payment', 'admin_cancel', ctx('admin'))).toBe('cancelled');
+    expectError(() => nextState('awaiting_payment', 'accept', ctx('agent')), 'invalid_state');
+  });
+
+  it('leaves the payment events to the system', () => {
+    expectError(() => nextState('requested', 'payment_failed', ctx('agent')), 'not_allowed');
+    expectError(() => nextState('awaiting_payment', 'payment_received', ctx('customer')), 'not_allowed');
+  });
+});
+
 describe('structure', () => {
   it('lets nothing leave a finished errand', () => {
     for (const state of TERMINAL_STATES) {

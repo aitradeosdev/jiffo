@@ -102,13 +102,13 @@ const TRIES = 4;
 const EVERY_MS = 2_000;
 
 /**
- * Asks how the payment went, a few more times while it is still pending: the page can close a moment before
+ * Asks how a payment went, a few more times while it is still pending: the page can close a moment before
  * the payment is done. The API asks the provider each time, so no webhook needs to have come.
  */
-export async function settleCheck(
-  confirm: () => Promise<ConfirmResult>,
+export async function settleCheck<T extends { status: string }>(
+  confirm: () => Promise<T>,
   wait: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-): Promise<ConfirmResult> {
+): Promise<T> {
   let result = await confirm();
   for (let i = 1; i < TRIES && result.status === 'pending'; i += 1) {
     await wait(EVERY_MS);

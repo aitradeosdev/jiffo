@@ -298,6 +298,8 @@ const CountrySettingsObject = z.object({
     bronzePayoutHoldHours: minutes,
     /** How long the one-time account number for a bank-transfer top-up stays open. */
     depositAccountMinutes: minutes.default(30),
+    /** How long an errand whose card was turned down waits for the customer to pay before it is closed. */
+    paymentWaitMinutes: minutes.max(1_440).default(60),
   }),
   limits: z.object({
     newCustomerItemLimitKobo: kobo,
@@ -588,6 +590,7 @@ export const NIGERIA_DEFAULT_SETTINGS: CountrySettings = {
     disputeDecisionHours: 48,
     bronzePayoutHoldHours: 24,
     depositAccountMinutes: 30,
+    paymentWaitMinutes: 60,
   },
   limits: {
     newCustomerItemLimitKobo: 5_000_000,

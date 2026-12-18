@@ -40,9 +40,13 @@ export function EndedErrand({ errand }: { errand: ErrandView }) {
           {expired ? 'No agent took it in time' : 'Errand cancelled'}
         </Text>
         <Text variant="sub" tone="ink3" style={{ textAlign: 'center' }}>
-          {expired
-            ? 'Nothing was held from your wallet. Try again, maybe with a higher fee.'
-            : 'Anything that was held went back to your wallet.'}
+          {errand.payWith === 'card'
+            ? expired
+              ? 'Anything charged to your card goes back to it. Try again, maybe with a higher fee.'
+              : 'Anything charged to your card goes back to it. Your bank may take a few days to show it.'
+            : expired
+              ? 'Nothing was held from your wallet. Try again, maybe with a higher fee.'
+              : 'Anything that was held went back to your wallet.'}
         </Text>
         <Text tone="ink2" style={{ textAlign: 'center' }} numberOfLines={3}>
           {errand.description}

@@ -3,7 +3,7 @@ import { and, asc, eq, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-o
 import { formatNaira } from '@jiffo/shared';
 import { DB, type Db } from '../db/database.module';
 import { payments, refunds } from '../db/schema';
-import { PaymentsProviderError, type PaymentsAdapter, type RefundStatus } from '../adapters/payments';
+import { NOT_NOW, PaymentsProviderError, type PaymentsAdapter, type RefundStatus } from '../adapters/payments';
 import { AlertsService } from '../alerts/alerts.service';
 import { CountriesService } from '../countries/countries.service';
 import { ProvidersService } from '../providers/providers.service';
@@ -20,8 +20,6 @@ const CHECK_EVERY_MS = 6 * HOUR_MS;
 const SLOW_AFTER_MS = 14 * DAY_MS;
 /** Refunds sent, or asked about, in one run. */
 const BATCH = 50;
-/** Provider answers that mean "not now" rather than "no": the refund is asked for again later. */
-const NOT_NOW = new Set([401, 403, 408, 425, 429]);
 
 type RefundRow = typeof refunds.$inferSelect;
 type PaymentRow = typeof payments.$inferSelect;

@@ -1,11 +1,20 @@
 import { RateLimit } from '../common/rate-limit';
-import { Body, Controller, Get, HttpCode, Param, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Post, Put, Query, UseGuards } from '@nestjs/common';
 import type { z } from 'zod';
 import { Apps, AuthGuard, CurrentAuth } from '../auth/auth.guard';
 import type { AuthContext } from '../auth/auth.types';
 import { ZodBody } from '../common/zod-body';
 import { ErrandId } from '../common/params';
-import { BoardQuery, CreateErrandBody, ErrandEventBody, ListQuery, QuoteBody } from './errand-input';
+import {
+  BoardQuery,
+  ConfirmPaymentBody,
+  CreateErrandBody,
+  ErrandEventBody,
+  ListQuery,
+  PayErrandBody,
+  QuoteBody,
+  UseCardBody,
+} from './errand-input';
 import { ErrandsService } from './errands.service';
 
 @Controller('errands')
@@ -57,6 +66,47 @@ export class ErrandsController {
   @Apps('customer')
   pin(@CurrentAuth() auth: AuthContext, @Param('id', ErrandId) id: string) {
     return this.errands.pin(id, auth);
+  }
+
+  /**
+   * Pays for an errand whose card was turned down as an agent accepted: charged to the card named (kept as the
+   * errand's card from then on), and back to agents once paid.
+   */
+  @Post(':id/pay')
+  @RateLimit('paid')
+  @Apps('customer')
+  @HttpCode(200)
+  pay(
+    @CurrentAuth() auth: AuthContext,
+    @Param('id', ErrandId) id: string,
+    @Body(new ZodBody(PayErrandBody)) body: z.infer<typeof PayErrandBody>,
+  ) {
+    return this.errands.pay(id, auth, body.cardId);
+  }
+
+  /** Another of the customer's cards for the errand from now on, such as after theirs was declined. */
+  @Put(':id/card')
+  @RateLimit('paid')
+  @Apps('customer')
+  useCard(
+    @CurrentAuth() auth: AuthContext,
+    @Param('id', ErrandId) id: string,
+    @Body(new ZodBody(UseCardBody)) body: z.infer<typeof UseCardBody>,
+  ) {
+    return this.errands.useCard(id, auth, body.cardId);
+  }
+
+  /** The customer back from their bank's page for a card payment it asked them to confirm: paid, pending or failed. */
+  @Post(':id/payments/confirm')
+  @RateLimit('paid')
+  @Apps('customer')
+  @HttpCode(200)
+  confirmPayment(
+    @CurrentAuth() auth: AuthContext,
+    @Param('id', ErrandId) id: string,
+    @Body(new ZodBody(ConfirmPaymentBody)) body: z.infer<typeof ConfirmPaymentBody>,
+  ) {
+    return this.errands.confirmPayment(id, auth, body.reference);
   }
 
   @Post(':id/events')

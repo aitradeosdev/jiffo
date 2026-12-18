@@ -507,6 +507,27 @@ export async function fund(t: TestApp, person: Person, amountKobo = 5_000_000) {
   return res.body.id as string;
 }
 
+/** Saves a card for a customer the real way: the small check on the provider's page, paid and confirmed. */
+export async function savedCard(
+  t: TestApp,
+  person: Person,
+  card: Parameters<TestApp['payments']['payCard']>[1] = {},
+) {
+  const started = await request(t.http)
+    .post('/v1/payment-methods/cards')
+    .set(person.headers)
+    .send({ returnTo: 'jiffo://payment-done' })
+    .expect(201);
+  await deliverWebhook(t, t.payments.payCard(started.body.reference, card)).expect(200);
+  const done = await request(t.http)
+    .post('/v1/payment-methods/cards/confirm')
+    .set(person.headers)
+    .send({ reference: started.body.reference })
+    .expect(200);
+  if (done.body.status !== 'saved') throw new Error(`Card not saved: ${JSON.stringify(done.body)}`);
+  return done.body.card as { id: string; last4: string; isDefault: boolean };
+}
+
 export async function balanceOf(t: TestApp, person: Person) {
   return (await request(t.http).get('/v1/wallet').set(person.headers).expect(200)).body;
 }

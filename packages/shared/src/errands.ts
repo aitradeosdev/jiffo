@@ -6,6 +6,7 @@
 
 export const ERRAND_STATES = [
   'requested', // waiting for an agent: pushed to nearby agents if urgent, otherwise on the board
+  'awaiting_payment', // the customer's card was turned down as an agent accepted: off the board until paid
   'accepted', // an agent accepted; the fee is held; new prices are allowed until Start service
   'started', // the agent tapped Start service; the fee is fixed
   'item_pending', // purchase errands: the item amount was sent with photos, waiting for the customer to lock it
@@ -64,7 +65,7 @@ const IN_PROGRESS = ['started', 'item_pending', 'items_locked', 'delivered', 'ph
 export const ERRAND_EVENTS = {
   accept: { from: ['requested'], to: 'accepted', actors: ['agent'] },
   expire: { from: ['requested'], to: 'expired', actors: ['system'] },
-  cancel: { from: ['requested', 'accepted'], to: 'cancelled', actors: ['customer'] },
+  cancel: { from: ['requested', 'awaiting_payment', 'accepted'], to: 'cancelled', actors: ['customer'] },
   /** The agent leaves before starting; the errand goes back to matching. */
   withdraw: { from: ['accepted'], to: 'requested', actors: ['agent'] },
   /**
@@ -72,6 +73,15 @@ export const ERRAND_EVENTS = {
    * urgent errand this starts the urgent window again, like sending it afresh.
    */
   raise_fee: { from: ['requested'], to: 'requested', actors: ['customer'] },
+  /**
+   * An errand paid by card: the card was turned down as an agent accepted, or its bank asked the customer to
+   * confirm with nobody there to. Off the board until the customer pays.
+   */
+  payment_failed: { from: ['requested'], to: 'awaiting_payment', actors: ['system'] },
+  /** Paid: back on the board for agents, the money kept with the errand for the next to accept. */
+  payment_received: { from: ['awaiting_payment'], to: 'requested', actors: ['system'] },
+  /** Not paid in time: closed. */
+  payment_timeout: { from: ['awaiting_payment'], to: 'expired', actors: ['system'] },
 
   send_offer: {
     from: ['accepted'],
@@ -170,7 +180,7 @@ export const ERRAND_EVENTS = {
    * Support closes an errand still waiting for an agent, for example when its customer is suspended; the
    * system does when it suspends the account itself (an agent's failed selfie checks, on the same account).
    */
-  admin_cancel: { from: ['requested'], to: 'cancelled', actors: ['admin', 'system'] },
+  admin_cancel: { from: ['requested', 'awaiting_payment'], to: 'cancelled', actors: ['admin', 'system'] },
 } as const satisfies Record<string, Rule>;
 
 export type ErrandEvent = keyof typeof ERRAND_EVENTS;

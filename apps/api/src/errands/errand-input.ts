@@ -28,8 +28,15 @@ export const CreateErrandBody = z
     scheduledFor: z.coerce.date().optional(),
     feeKobo: Kobo,
     stops: z.array(Stop).min(2).max(10),
+    /** From the wallet, or with a saved card, charged when an agent accepts. */
+    payWith: z.enum(['wallet', 'card']).default('wallet'),
+    /** The saved card to pay with; leave out for the default card. */
+    cardId: z.string().uuid().optional(),
   })
   .superRefine((b, ctx) => {
+    if (b.cardId && b.payWith !== 'card') {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['cardId'], message: 'A card is only for paying by card' });
+    }
     const kinds = b.stops.map((s) => s.kind);
     const middleOk = kinds.slice(1, -1).every((k) => k === 'stop');
     if (kinds[0] !== 'pickup' || kinds[kinds.length - 1] !== 'dropoff' || !middleOk) {
@@ -60,6 +67,15 @@ export const EVENT_DATA = {
   report_unreachable: z.object({ note: z.string().trim().max(300).optional() }),
   open_dispute: z.object({ reason: z.string().trim().min(3).max(500) }),
 } as const;
+
+/** Pays for an errand waiting for payment: with the card named, or the one it has. */
+export const PayErrandBody = z.object({ cardId: z.string().uuid().optional() });
+
+/** Another of the customer's cards for an errand paid by card, from now on. */
+export const UseCardBody = z.object({ cardId: z.string().uuid() });
+
+/** The app back from the customer's bank, for a card payment it asked them to confirm. */
+export const ConfirmPaymentBody = z.object({ reference: z.string().min(1).max(100) });
 
 export const ErrandEventBody = z.object({
   event: z.string().min(1).max(40),

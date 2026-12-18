@@ -36,6 +36,8 @@ import {
   errandStops,
   errands,
   journalEntries,
+  paymentCards,
+  payments,
   users,
 } from '../db/schema';
 import { CountriesService } from '../countries/countries.service';
@@ -44,6 +46,10 @@ import { PricesService } from '../countries/prices.service';
 import type { AuthContext } from '../auth/auth.types';
 import { decrypt, encrypt, errandPinKey, numericCode, pinDigest, safeEqual } from '../common/crypto';
 import { ApiError, badRequest, conflict, forbidden, locked, notFound, tooMany, unprocessable } from '../common/errors';
+import { CardsService, cardView } from '../money/cards.service';
+import { NeedsFunding } from '../money/errand-money';
+import { chargeRefusal, ErrandPaymentsService } from '../money/errand-payments.service';
+import { PaymentsService } from '../money/payments.service';
 import { refuseUnknownFields } from '../common/zod-body';
 import { ERRAND_TIMERS, type ErrandTimerJob, type ErrandTimers } from '../timers/errand-timers';
 import { CustomerFundsLow, WalletService, type DisputeSplit } from '../money/wallet.service';
@@ -217,10 +223,15 @@ export class ErrandsService implements OnModuleInit {
     private readonly offers: OffersService,
     private readonly travelTimes: TravelTimesService,
     private readonly realtime: RealtimeGateway,
+    private readonly cards: CardsService,
+    private readonly errandPayments: ErrandPaymentsService,
+    private readonly payments: PaymentsService,
   ) {}
 
   onModuleInit() {
     this.timers.setHandler((job) => this.applyTimer(job));
+    // A card payment for an errand waiting for it, recorded however its news came: back to agents.
+    this.payments.whenErrandPaid((errandId) => this.paymentArrived(errandId));
   }
 
   /* ---------- Reading ---------- */
@@ -245,7 +256,10 @@ export class ErrandsService implements OnModuleInit {
     if (rows.length === 0) return [];
     const ids = rows.map((r) => r.id);
     const withItems = rows.filter((r) => r.itemAmountKobo !== null).map((r) => r.id);
-    const [stops, people, locks] = await Promise.all([
+    // The card an errand is paid with, for its customer only.
+    const cardOf = (r: ErrandRow) => (roleOf(r) === 'customer' ? r.cardId : null);
+    const cardIds = [...new Set(rows.map(cardOf).filter((id): id is string => !!id))];
+    const [stops, people, locks, cards] = await Promise.all([
       this.db.select().from(errandStops).where(inArray(errandStops.errandId, ids)),
       this.people(rows),
       withItems.length
@@ -254,8 +268,12 @@ export class ErrandsService implements OnModuleInit {
             .from(errandEvents)
             .where(and(inArray(errandEvents.errandId, withItems), eq(errandEvents.event, 'lock_item_amount')))
         : Promise.resolve([]),
+      cardIds.length
+        ? this.db.select().from(paymentCards).where(inArray(paymentCards.id, cardIds))
+        : Promise.resolve([]),
     ]);
     const locked = new Set(locks.map((l) => l.errandId));
+    const cardsBy = new Map(cards.map((c) => [c.id, cardView(c)]));
     const stopsBy = new Map<string, StopRow[]>();
     for (const s of stops) stopsBy.set(s.errandId, [...(stopsBy.get(s.errandId) ?? []), s]);
     return rows.map((r) =>
@@ -265,6 +283,7 @@ export class ErrandsService implements OnModuleInit {
         { customer: people.get(r.customerId) ?? null, agent: r.agentId ? (people.get(r.agentId) ?? null) : null },
         roleOf(r),
         locked.has(r.id),
+        cardsBy.get(cardOf(r) ?? '') ?? null,
       ),
     );
   }
@@ -628,9 +647,11 @@ export class ErrandsService implements OnModuleInit {
     if (input.scheduledFor && input.scheduledFor.getTime() < Date.now() + 15 * MINUTE_MS) {
       throw unprocessable('schedule_too_soon', 'Schedule at least 15 minutes ahead, or send it now');
     }
-    // Nothing is held until an agent accepts, but the wallet must cover the errand before it goes out.
+    // Nothing is held until an agent accepts: a card is charged then, and a wallet must cover the errand before
+    // it goes out.
     const serviceFeeKobo = serviceFee(input.feeKobo, settings.fees);
-    await this.assertWalletCovers(customer.id, country, input.feeKobo, settings, 'send this errand');
+    const card = input.payWith === 'card' ? await this.cards.payable(auth, input.cardId) : null;
+    if (!card) await this.assertWalletCovers(customer.id, country, input.feeKobo, settings, 'send this errand');
 
     const created = await this.db.transaction(async (tx) => {
       // Shares the lock a suspension takes, so an errand can't slip in while the account is being suspended.
@@ -656,6 +677,8 @@ export class ErrandsService implements OnModuleInit {
           status: 'requested',
           feeKobo: input.feeKobo,
           serviceFeeKobo,
+          payWith: card ? 'card' : 'wallet',
+          cardId: card?.id ?? null,
           scheduledFor: input.scheduledFor ?? null,
           settingsVersion: version,
         })
@@ -1067,7 +1090,8 @@ export class ErrandsService implements OnModuleInit {
         throw conflict('errand_changed', 'This errand changed. Refresh and try again.', { version: current.version });
       }
       nextState(current.status, input.event, transitionContext(current, precheckActor));
-      if (input.event === 'raise_fee') {
+      // Paid by card, the card is charged when an agent accepts at the new fee.
+      if (input.event === 'raise_fee' && current.payWith !== 'card') {
         const { amountKobo } = this.parse('raise_fee', input.data);
         await this.assertWalletCovers(current.customerId, current.countryCode, amountKobo, settings, 'raise the fee');
       }
@@ -1086,62 +1110,66 @@ export class ErrandsService implements OnModuleInit {
     }
 
     const { settings: live } = await this.countries.currentSettings(auth.countryCode);
-    const outcome = await this.db.transaction(async (tx) => {
-      const [errand] = await tx.select().from(errands).where(eq(errands.id, errandId)).for('update');
-      const role = errand ? this.roleFor(errand, auth) : null;
-      // Too late: another agent has just accepted it (docs/matching.md, M7 and M8). Once under way, it's not found,
-      // as for any errand that isn't theirs.
-      if (errand && !role && input.event === 'accept' && auth.app === 'agent' && errand.status === 'accepted') {
-        if (errand.countryCode === auth.countryCode) throw conflict('errand_taken', 'This errand was taken');
-      }
-      if (!errand || !role) throw notFound('errand_not_found', 'Errand not found');
-      if (role === 'prospect' && input.event !== 'accept') throw notFound('errand_not_found', 'Errand not found');
-      if (input.version !== undefined && input.version !== errand.version) {
-        throw conflict('errand_changed', 'This errand changed. Refresh and try again.', { version: errand.version });
-      }
+    // An agent accepting is the one time the customer isn't there for their card.
+    const payer = input.event === 'accept' && auth.app === 'agent' ? 'absent' : 'customer';
+    const outcome = await this.withFunding(errandId, payer, () =>
+      this.db.transaction(async (tx) => {
+        const [errand] = await tx.select().from(errands).where(eq(errands.id, errandId)).for('update');
+        const role = errand ? this.roleFor(errand, auth) : null;
+        // Too late: another agent has just accepted it (docs/matching.md, M7 and M8). Once under way, it's not found,
+        // as for any errand that isn't theirs.
+        if (errand && !role && input.event === 'accept' && auth.app === 'agent' && errand.status === 'accepted') {
+          if (errand.countryCode === auth.countryCode) throw conflict('errand_taken', 'This errand was taken');
+        }
+        if (!errand || !role) throw notFound('errand_not_found', 'Errand not found');
+        if (role === 'prospect' && input.event !== 'accept') throw notFound('errand_not_found', 'Errand not found');
+        if (input.version !== undefined && input.version !== errand.version) {
+          throw conflict('errand_changed', 'This errand changed. Refresh and try again.', { version: errand.version });
+        }
 
-      const actor = role === 'customer' ? 'customer' : 'agent';
-      const to = nextState(errand.status, input.event, transitionContext(errand, actor));
-      const event = input.event as ErrandEvent;
-      const effect = await this.effectOf(tx, event, errand, auth, input.data, settings, money.tier, live);
-      if (effect instanceof PinLock) {
-        // Frozen for support: both escrows stay held until support decides.
-        const record = { attempts: effect.attempts };
-        const frozen = await this.write(
-          tx,
-          errand,
-          'pin_locked',
-          nextState(errand.status, 'pin_locked', transitionContext(errand, 'system')),
-          { patch: { pinAttempts: effect.attempts }, record },
-          'system',
-          null,
-        );
-        await this.wallet.onErrandTransition(tx, { before: errand, after: frozen, event: 'pin_locked', ...money });
-        await this.scheduleTimers(frozen, settings);
+        const actor = role === 'customer' ? 'customer' : 'agent';
+        const to = nextState(errand.status, input.event, transitionContext(errand, actor));
+        const event = input.event as ErrandEvent;
+        const effect = await this.effectOf(tx, event, errand, auth, input.data, settings, money.tier, live);
+        if (effect instanceof PinLock) {
+          // Frozen for support: both escrows stay held until support decides.
+          const record = { attempts: effect.attempts };
+          const frozen = await this.write(
+            tx,
+            errand,
+            'pin_locked',
+            nextState(errand.status, 'pin_locked', transitionContext(errand, 'system')),
+            { patch: { pinAttempts: effect.attempts }, record },
+            'system',
+            null,
+          );
+          await this.wallet.onErrandTransition(tx, { before: errand, after: frozen, event: 'pin_locked', ...money });
+          await this.scheduleTimers(frozen, settings);
+          return {
+            error: locked('pin_locked', 'Too many wrong PINs. Jiffo support will look at this errand and sort it out.'),
+            frozen: {
+              before: errand,
+              after: frozen,
+              event: 'pin_locked',
+              record,
+              settings,
+            } satisfies TransitionResult,
+          };
+        }
+        if (effect instanceof ApiError) return { error: effect };
+
+        const after = await this.write(tx, errand, event, to, effect, actor, auth.userId);
+        await this.wallet.onErrandTransition(tx, { before: errand, after, event, ...money });
+        await this.scheduleTimers(after, settings);
+        // A scheduled errand taken ahead (M12): its agent is reminded to be online, and it is taken back from one who
+        // isn't, by the Matching settings now.
+        if (event === 'accept') await this.scheduleReadiness(after, live);
         return {
-          error: locked('pin_locked', 'Too many wrong PINs. Jiffo support will look at this errand and sort it out.'),
-          frozen: {
-            before: errand,
-            after: frozen,
-            event: 'pin_locked',
-            record,
-            settings,
-          } satisfies TransitionResult,
+          role: role === 'prospect' ? ('agent' as const) : role,
+          result: { before: errand, after, event, record: effect.record, settings } satisfies TransitionResult,
         };
-      }
-      if (effect instanceof ApiError) return { error: effect };
-
-      const after = await this.write(tx, errand, event, to, effect, actor, auth.userId);
-      await this.wallet.onErrandTransition(tx, { before: errand, after, event, ...money });
-      await this.scheduleTimers(after, settings);
-      // A scheduled errand taken ahead (M12): its agent is reminded to be online, and it is taken back from one who
-      // isn't, by the Matching settings now.
-      if (event === 'accept') await this.scheduleReadiness(after, live);
-      return {
-        role: role === 'prospect' ? ('agent' as const) : role,
-        result: { before: errand, after, event, record: effect.record, settings } satisfies TransitionResult,
-      };
-    });
+      }),
+    );
 
     if ('error' in outcome) {
       if ('frozen' in outcome && outcome.frozen) await this.notifier.transitioned(outcome.frozen);
@@ -1152,6 +1180,158 @@ export class ErrandsService implements OnModuleInit {
     await this.offers.errandChanged(outcome.result.after);
     await this.partnerChanged(outcome.result.after);
     return this.viewOne(outcome.result.after, outcome.role, auth.userId);
+  }
+
+  /**
+   * Runs a change to an errand, first charging its card when it is paid by card and short of what the change
+   * takes, then trying the change again. `payer`: whether the customer is there to answer for their card.
+   */
+  private async withFunding<T>(errandId: string, payer: 'customer' | 'absent' | 'support', change: () => Promise<T>) {
+    for (let charges = 0; ; charges += 1) {
+      try {
+        return await change();
+      } catch (error) {
+        if (!(error instanceof NeedsFunding)) throw error;
+        // Still short after a charge: the errand changed meanwhile, so the caller looks again.
+        if (charges >= 2) throw conflict('errand_changed', 'This errand changed. Refresh and try again.');
+        await this.fund(errandId, error, payer);
+      }
+    }
+  }
+
+  /** Charges the errand's card what a change needs. Turned down, the caller is told why. */
+  private async fund(errandId: string, need: NeedsFunding, payer: 'customer' | 'absent' | 'support') {
+    const outcome = await this.errandPayments.charge({
+      errandId,
+      purpose: 'errand',
+      amountKobo: need.shortKobo,
+      seen: need.seen,
+      present: payer === 'customer',
+    });
+    if (outcome.status === 'paid' || outcome.status === 'changed') return;
+    if (outcome.status === 'declined' && payer === 'absent') {
+      // An agent accepting, with nobody to ask: the errand waits for its customer to pay, and the agent moves on.
+      await this.paymentFailed(errandId, outcome.reason);
+      throw conflict('customer_payment_failed', "The customer's payment didn't go through. Try another errand.");
+    }
+    throw chargeRefusal(outcome);
+  }
+
+  /** The card was turned down as an agent accepted: off the board until the customer pays, or the wait runs out. */
+  private async paymentFailed(errandId: string, reason: string) {
+    const money = await this.settingsOf(errandId);
+    if (!money) return;
+    const result = await this.db.transaction(async (tx) => {
+      const [errand] = await tx.select().from(errands).where(eq(errands.id, errandId)).for('update');
+      if (errand?.status !== 'requested') return null;
+      return this.systemChange(tx, errand, 'payment_failed', { pendingOfferKobo: null }, { reason }, money);
+    });
+    if (result) await this.announce([result]);
+  }
+
+  /** Money reached an errand waiting for it: back to agents once it covers the fee. */
+  async paymentArrived(errandId: string) {
+    const money = await this.settingsOf(errandId);
+    if (!money) return;
+    const result = await this.db.transaction(async (tx) => {
+      const [errand] = await tx.select().from(errands).where(eq(errands.id, errandId)).for('update');
+      if (errand?.status !== 'awaiting_payment') return null;
+      const paidKobo = await this.errandPayments.paidFor(errand.id, errand.countryCode, tx);
+      if (paidKobo < errand.feeKobo + errand.serviceFeeKobo) return null;
+      return this.systemChange(tx, errand, 'payment_received', {}, {}, money);
+    });
+    if (result) await this.announce([result]);
+  }
+
+  /** A change the system makes, inside the caller's transaction with the errand locked. */
+  private async systemChange(
+    tx: Tx,
+    errand: ErrandRow,
+    event: ErrandEvent,
+    patch: Patch,
+    record: Record<string, unknown>,
+    money: NonNullable<Awaited<ReturnType<ErrandsService['settingsOf']>>>,
+  ): Promise<TransitionResult> {
+    const to = nextState(errand.status, event, transitionContext(errand, 'system'));
+    const after = await this.write(tx, errand, event, to, { patch, record }, 'system', null);
+    await this.wallet.onErrandTransition(tx, { before: errand, after, event, ...money });
+    await this.scheduleTimers(after, money.settings);
+    return { before: errand, after, event, record, settings: money.settings };
+  }
+
+  /**
+   * The customer pays for an errand whose card was turned down: with the card named, kept as the errand's card
+   * from then on. Once paid, it goes back to agents.
+   */
+  async pay(errandId: string, auth: AuthContext, cardId?: string) {
+    const { errand, role } = await this.load(errandId, auth);
+    if (role !== 'customer') throw notFound('errand_not_found', 'Errand not found');
+    if (errand.payWith !== 'card' || errand.status !== 'awaiting_payment') {
+      throw conflict('not_awaiting_payment', "This errand isn't waiting for a payment");
+    }
+    const card = await this.cards.payable(auth, cardId ?? errand.cardId ?? undefined);
+    if (card.id !== errand.cardId) {
+      await this.db.update(errands).set({ cardId: card.id, updatedAt: new Date() }).where(eq(errands.id, errand.id));
+    }
+    const needKobo = errand.feeKobo + errand.serviceFeeKobo;
+    const paidKobo = await this.errandPayments.paidFor(errand.id, errand.countryCode);
+    if (paidKobo < needKobo) {
+      const outcome = await this.errandPayments.charge({
+        errandId,
+        purpose: 'errand',
+        amountKobo: needKobo - paidKobo,
+        seen: { version: errand.version, paidKobo },
+        present: true,
+        cardId: card.id,
+      });
+      if (outcome.status !== 'paid' && outcome.status !== 'changed') throw chargeRefusal(outcome);
+    }
+    await this.paymentArrived(errand.id);
+    return this.get(errandId, auth);
+  }
+
+  /** Another of the customer's cards for an errand paid by card, from now on: after theirs was declined, say. */
+  async useCard(errandId: string, auth: AuthContext, cardId: string) {
+    const { errand, role } = await this.load(errandId, auth);
+    if (role !== 'customer') throw notFound('errand_not_found', 'Errand not found');
+    if (errand.payWith !== 'card') throw conflict('not_paid_by_card', 'This errand is paid from your wallet');
+    if (TERMINAL_STATES.has(errand.status)) throw conflict('errand_ended', 'This errand has ended');
+    const card = await this.cards.payable(auth, cardId);
+    await this.db.update(errands).set({ cardId: card.id, updatedAt: new Date() }).where(eq(errands.id, errand.id));
+    return this.get(errandId, auth);
+  }
+
+  /**
+   * The customer back from their bank's page, for a card payment it asked them to confirm: paid, still pending,
+   * or failed. The app then tries what needed it again.
+   */
+  async confirmPayment(errandId: string, auth: AuthContext, reference: string) {
+    const { errand, role } = await this.load(errandId, auth);
+    if (role !== 'customer') throw notFound('errand_not_found', 'Errand not found');
+    const [payment] = await this.db
+      .select({ status: payments.status })
+      .from(payments)
+      .where(and(eq(payments.reference, reference), eq(payments.errandId, errand.id)));
+    if (!payment) throw notFound('payment_not_found', 'Payment not found');
+    let status = payment.status;
+    let seen: string | null = null;
+    if (status !== 'succeeded') {
+      try {
+        const synced = await this.payments.sync(reference);
+        if (synced) {
+          status = synced.payment.status;
+          seen = synced.seen;
+        }
+      } catch (error) {
+        // The provider can't be asked: shown as pending, and its news settles it.
+        this.logger.warn(`Could not check payment ${reference}: ${(error as Error).message}`);
+      }
+    }
+    if (status === 'succeeded') {
+      await this.paymentArrived(errand.id);
+      return { status: 'paid' as const };
+    }
+    return { status: status === 'failed' || seen === 'failed' ? ('failed' as const) : ('pending' as const) };
   }
 
   /** The wallet must hold the fee and its service fee before an errand goes out or its fee goes up. */
@@ -1222,24 +1402,30 @@ export class ErrandsService implements OnModuleInit {
     if (input.split && input.event !== 'resolve_complete' && input.event !== 'resolve_cancel') {
       throw badRequest('split_not_allowed', 'Only settling a dispute shares out the money');
     }
-    const result = await this.db.transaction(async (tx) => {
-      const [errand] = await tx.select().from(errands).where(eq(errands.id, errandId)).for('update');
-      if (!errand) throw notFound('errand_not_found', 'Errand not found');
-      if (input.version !== errand.version) {
-        throw conflict('errand_changed', 'This errand changed. Refresh and try again.', { version: errand.version });
-      }
-      const to = nextState(errand.status, input.event, transitionContext(errand, 'admin'));
-      const effect: EventEffect = {
-        patch: { pendingOfferKobo: null, ...releasePatch(errand, input.event, settings) },
-        record: { note: input.note, by: 'support', ...(input.split ? { split: input.split } : {}) },
-      };
-      const after = await this.write(tx, errand, input.event, to, effect, 'admin', adminId);
-      if (input.split) await this.wallet.resolveDispute(tx, after, input.split, money);
-      else await this.wallet.onErrandTransition(tx, { before: errand, after, event: input.event, ...money });
-      await this.scheduleTimers(after, settings);
-      await audit(tx, errand, after);
-      return { before: errand, after, event: input.event as ErrandEvent, record: effect.record, settings };
-    });
+    // Settling may charge the customer's card for items they never locked, with them not there to confirm it.
+    const result = await this.withFunding(errandId, 'support', () =>
+      this.db.transaction(async (tx) => {
+        const [errand] = await tx.select().from(errands).where(eq(errands.id, errandId)).for('update');
+        if (!errand) throw notFound('errand_not_found', 'Errand not found');
+        if (input.version !== errand.version) {
+          throw conflict('errand_changed', 'This errand changed. Refresh and try again.', { version: errand.version });
+        }
+        const to = nextState(errand.status, input.event, transitionContext(errand, 'admin'));
+        const effect: EventEffect = {
+          patch: { pendingOfferKobo: null, ...releasePatch(errand, input.event, settings) },
+          record: { note: input.note, by: 'support', ...(input.split ? { split: input.split } : {}) },
+        };
+        const after = await this.write(tx, errand, input.event, to, effect, 'admin', adminId);
+        if (input.split) {
+          await this.wallet.resolveDispute(tx, after, input.split, { ...money, beforeVersion: errand.version });
+        } else {
+          await this.wallet.onErrandTransition(tx, { before: errand, after, event: input.event, ...money });
+        }
+        await this.scheduleTimers(after, settings);
+        await audit(tx, errand, after);
+        return { before: errand, after, event: input.event as ErrandEvent, record: effect.record, settings };
+      }),
+    );
     await this.notifier.transitioned(result);
     await this.afterAgentLeft(result.before, result.after);
     await this.offers.errandChanged(result.after);
@@ -1768,6 +1954,7 @@ export class ErrandsService implements OnModuleInit {
     const t = settings.timers;
     const plan: Partial<Record<ErrandState, [ErrandTimerJob['event'], number]>> = {
       item_pending: ['item_lock_timeout', t.itemLockMinutes * MINUTE_MS],
+      awaiting_payment: ['payment_timeout', t.paymentWaitMinutes * MINUTE_MS],
       photo_pending: ['auto_release', t.autoReleaseHours * HOUR_MS],
       unreachable: ['unreachable_timeout', t.unreachableHours * HOUR_MS],
       ...(errand.urgent

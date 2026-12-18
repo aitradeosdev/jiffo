@@ -3,7 +3,7 @@
 import { useActionState, useState } from 'react';
 import { SubmitButton } from '@/components/submit-button';
 import { buttonClass, inputClass, Notice } from '@/components/ui';
-import { money, nairaToKobo } from '@/lib/format';
+import { cardName, money, nairaToKobo } from '@/lib/format';
 import { actOnErrand, type ActState } from './actions';
 
 const ACTIONS: Record<string, { label: string; about: string }> = {
@@ -39,6 +39,8 @@ export interface MoneyFacts {
   /** Item amount the agent sent but the customer never locked, if any: chargeable from the wallet. */
   chargeableKobo: number;
   customerBalanceKobo: number;
+  /** The card a card errand is charged to; null when it is paid from the wallet. */
+  card: { brand: string; last4: string } | null;
 }
 
 /** Naira for the inputs: whole when it can be, never with a currency sign. */
@@ -168,9 +170,11 @@ export function ActionsForm({
                   name="charge"
                   value={charge}
                   onChange={setCharge}
-                  hint={`Up to ${naira(facts.chargeableKobo)}, the amount they never locked. Their wallet holds ${naira(
-                    facts.customerBalanceKobo,
-                  )}.`}
+                  hint={`Up to ${naira(facts.chargeableKobo)}, the amount they never locked. ${
+                    facts.card
+                      ? `Charged to their ${cardName(facts.card)}.`
+                      : `Their wallet holds ${naira(facts.customerBalanceKobo)}.`
+                  }`}
                 />
               ) : (
                 <input type="hidden" name="charge" value="0" />

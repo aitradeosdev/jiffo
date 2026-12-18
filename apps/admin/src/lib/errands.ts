@@ -6,6 +6,7 @@ import { api } from './api';
 /** How each status reads in the panel, and its badge colour. */
 export const STATUS: Record<ErrandState, { label: string; tone: 'neutral' | 'brand' | 'warn' | 'danger' }> = {
   requested: { label: 'Waiting for an agent', tone: 'neutral' },
+  awaiting_payment: { label: 'Waiting for payment', tone: 'warn' },
   accepted: { label: 'Accepted', tone: 'brand' },
   started: { label: 'Started', tone: 'brand' },
   item_pending: { label: 'Item amount sent', tone: 'brand' },
@@ -29,6 +30,9 @@ export const EVENT: Record<string, string> = {
   cancel: 'Customer cancelled',
   expire: 'No agent took it in time',
   raise_fee: 'Customer raised the fee',
+  payment_failed: "The customer's card wasn't charged: off the board until they pay",
+  payment_received: 'Paid: back on the board',
+  payment_timeout: 'Not paid in time',
   send_offer: 'Agent offered a new price',
   accept_offer: 'Customer accepted the new price',
   decline_offer: 'Customer kept the old price',
@@ -62,6 +66,8 @@ export const ACCOUNT: Record<string, string> = {
   agent_held: 'Agent, held',
   fee_escrow: 'Fee held on this errand',
   item_escrow: 'Item money held on this errand',
+  errand_paid: 'Paid by card toward this errand',
+  refunds_in_transit: 'Refunds on the way',
   platform_revenue: 'Jiffo revenue',
   provider_cash: 'Cash at the payment provider',
   provider_fees: 'Payment provider fees',
@@ -76,6 +82,8 @@ export const JOURNAL: Record<string, string> = {
   items_refund: 'Item money returned',
   settle: 'Paid out at the hand-off',
   tip: 'Tip',
+  card_payment: 'Card payment',
+  errand_refund: 'Returned to the card',
   adjustment: 'Adjustment by Jiffo support',
 };
 

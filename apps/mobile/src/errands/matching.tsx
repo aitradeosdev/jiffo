@@ -12,6 +12,7 @@ import { JiffoMap } from '@/ui/map/map';
 import { StopMark } from '@/ui/map/pins';
 import type { MapPin } from '@/ui/map/types';
 import { useCountryConfig } from '@/api/useCountryConfig';
+import { cardLabel } from '@/payments/cards';
 import type { ErrandView } from './types';
 import { raisePromptDue, waitingCopy } from './waiting';
 import { upcoming } from './when';
@@ -121,9 +122,14 @@ export function Matching({
           ))}
           <Row icon="doc" title="Your request" subtitle={errand.description} subtitleLines={3} />
           <Row
-            icon="wallet"
+            icon={errand.payWith === 'card' ? 'paycard' : 'wallet'}
             title={`${naira(errand.feeKobo)} offer`}
-            subtitle="Nothing is held until an agent accepts"
+            subtitle={
+              errand.payWith === 'card'
+                ? `Charged to your ${errand.card ? cardLabel(errand.card) : 'card'} when an agent accepts`
+                : 'Nothing is held until an agent accepts'
+            }
+            subtitleLines={2}
             right={
               onRaise ? (
                 <Button

@@ -5,6 +5,9 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useSession } from '@/auth/session';
 import { ApiError, errorMessage } from '@/api/client';
 import { naira } from '@/money';
+import { cardLabel } from '@/payments/cards';
+import { bankStepOf, bankStepText } from '@/payments/errand-pay';
+import { useBankStep } from '@/payments/use-bank-step';
 import { useColors } from '@/theme/theme';
 import { fonts } from '@/theme/tokens';
 import { Button, Field, Text } from '@/ui/kit';
@@ -28,6 +31,7 @@ export function CustomerRate({ errand, onDone }: { errand: ErrandView; onDone: (
   const [error, setError] = useState<string | null>(null);
   const [tipped, setTipped] = useState(!!errand.tipped);
   const [rated, setRated] = useState(!!errand.ratedByMe);
+  const bankStep = useBankStep();
   const name = errand.agent?.firstName ?? 'your agent';
   const dropoff = errand.stops.find((s) => s.kind === 'dropoff');
   const when = stepTime(errand, 4);
@@ -50,7 +54,15 @@ export function CustomerRate({ errand, onDone }: { errand: ErrandView; onDone: (
         try {
           await api.post(`/v1/errands/${errand.id}/tip`, { amountKobo: tipNow });
         } catch (e) {
-          if (!(e instanceof ApiError && e.code === 'already_tipped')) throw e;
+          // A tip by card the bank asked the customer to confirm: once paid, it has gone to the agent.
+          const step = bankStepOf(e);
+          if (step) {
+            const result = await bankStep(errand.id, step);
+            if (result !== 'paid') {
+              setError(bankStepText(result));
+              return;
+            }
+          } else if (!(e instanceof ApiError && e.code === 'already_tipped')) throw e;
         }
         setTipped(true);
       }
@@ -143,7 +155,8 @@ export function CustomerRate({ errand, onDone }: { errand: ErrandView; onDone: (
           ) : (
             <>
               <Text variant="note" tone="ink3" style={{ marginTop: -6 }}>
-                It goes to {name} in full.
+                It goes to {name} in full
+                {errand.payWith === 'card' && errand.card ? `, charged to your ${cardLabel(errand.card)}.` : '.'}
               </Text>
               <View style={styles.tips}>
                 {TIPS.map((t) => (

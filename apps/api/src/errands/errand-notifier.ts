@@ -167,7 +167,25 @@ function noteFor(event: ErrandEvent, r: TransitionResult): Note | null {
       return {
         to: 'customer',
         title: 'Errand cancelled',
-        body: 'Jiffo support cancelled this errand before an agent took it. Nothing was charged.',
+        body: 'Jiffo support cancelled this errand before an agent took it. Anything you paid goes back to you.',
+      };
+    case 'payment_failed':
+      return r.record.reason === 'needs_action'
+        ? {
+            to: 'customer',
+            title: 'Confirm your payment',
+            body: 'An agent is ready, but your bank wants you to confirm the payment. Pay in the app to get them.',
+          }
+        : {
+            to: 'customer',
+            title: 'Your card was declined',
+            body: "An agent is ready, but your card didn't go through. Pay with another card to get them.",
+          };
+    case 'payment_timeout':
+      return {
+        to: 'customer',
+        title: 'Errand closed',
+        body: "Your errand wasn't paid for in time, so we closed it. Send it again when you're ready.",
       };
     case 'pin_locked':
       return {

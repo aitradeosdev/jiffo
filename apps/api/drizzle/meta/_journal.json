@@ -421,6 +421,13 @@
       "when": 1797586115858,
       "tag": "0059_saved_cards",
       "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1797590189605,
+      "tag": "0060_errand_card_payments",
+      "breakpoints": true
     }
   ]
 }

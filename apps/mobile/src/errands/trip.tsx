@@ -22,14 +22,22 @@ import { Segments } from './progress';
 import { customerNeeds, customerStage, heldKobo, stepTime, type StageTone } from './stage';
 import { stepsFor, type ErrandView } from './types';
 import { NEVER_ASK } from '@/safety/never-ask';
+import { AnotherCard } from '@/payments/another-card';
 
 const PIN_KIND = { pickup: 'pick', stop: 'stop', dropoff: 'drop' } as const;
+
+/** Where the money goes if the customer cancels. */
+const backTo = (errand: ErrandView) =>
+  errand.payWith === 'card' ? 'Everything charged goes back to your card' : 'Everything held goes back to your wallet';
 
 export interface ErrandActions {
   can: (event: ErrandEvent) => boolean;
   act: (event: ErrandEvent, data?: Record<string, unknown>) => Promise<boolean>;
   busy: ErrandEvent | null;
   actionError: string | null;
+  /** The customer's card was turned down: another can be picked (payWithCard). */
+  declined?: boolean;
+  payWithCard?: (cardId: string) => Promise<boolean>;
 }
 
 /**
@@ -169,6 +177,7 @@ export function CustomerTrip({
             {actionError}
           </Text>
         ) : null}
+        {actions.declined && actions.payWithCard ? <AnotherCard errand={errand} onPick={actions.payWithCard} /> : null}
 
         {expanded ? (
           <>
@@ -230,7 +239,7 @@ export function CustomerTrip({
                   icon="x"
                   tone="danger"
                   title="Cancel errand"
-                  subtitle="Everything held goes back to your wallet"
+                  subtitle={backTo(errand)}
                   onPress={() => act('cancel')}
                   disabled={!!busy}
                 />
@@ -534,7 +543,7 @@ function HelpSheet({
                 icon="x"
                 tone="danger"
                 title="Cancel errand"
-                subtitle="Everything held goes back to your wallet"
+                subtitle={backTo(errand)}
                 onPress={() => run('cancel')}
                 disabled={!!busy}
               />

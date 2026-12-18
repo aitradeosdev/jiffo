@@ -55,3 +55,9 @@ export function shortDay(day: string): string {
   const date = new Date(`${day}T12:00:00Z`);
   return new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', weekday: 'short', day: 'numeric' }).format(date);
 }
+
+/** A saved card as people know it: its brand and last four digits. */
+export function cardName(card: { brand: string; last4: string }): string {
+  const brand = card.brand ? card.brand[0]!.toUpperCase() + card.brand.slice(1) : 'Card';
+  return `${brand} ····${card.last4}`;
+}
