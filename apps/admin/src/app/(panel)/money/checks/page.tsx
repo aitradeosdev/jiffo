@@ -42,6 +42,7 @@ const ALERT_KINDS: Record<string, string> = {
   refund_failed: 'Refund refused by the provider',
   refund_unclear: 'Refund in an unclear state',
   refund_slow: 'Refund taking too long',
+  refund_needs_account: "Refund waiting for the customer's bank account",
   sms_spend: 'Many sign-in codes sent',
 };
 

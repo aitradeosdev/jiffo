@@ -43,6 +43,12 @@ export class CardsController {
     return this.cards.list(auth);
   }
 
+  /** The banks a customer can pay from by USSD, by the code to pay with. */
+  @Get('ussd-banks')
+  ussdBanks() {
+    return this.cards.ussdBanks();
+  }
+
   /** Opens the provider's checkout for a ₦50 payment that saves the card and is given straight back. */
   @Post('cards')
   @RateLimit('paid')

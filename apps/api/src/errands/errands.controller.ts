@@ -69,8 +69,9 @@ export class ErrandsController {
   }
 
   /**
-   * Pays for an errand whose card was turned down as an agent accepted: charged to the card named (kept as the
-   * errand's card from then on), and back to agents once paid.
+   * Pays for an errand waiting for its payment, sent to be paid from the bank or its card turned down as an agent
+   * accepted: by card, charged at once, or from the bank, shown in the errand until the money is in. Out to agents
+   * once paid.
    */
   @Post(':id/pay')
   @RateLimit('paid')
@@ -81,7 +82,7 @@ export class ErrandsController {
     @Param('id', ErrandId) id: string,
     @Body(new ZodBody(PayErrandBody)) body: z.infer<typeof PayErrandBody>,
   ) {
-    return this.errands.pay(id, auth, body.cardId);
+    return this.errands.pay(id, auth, body);
   }
 
   /** Another of the customer's cards for the errand from now on, such as after theirs was declined. */

@@ -24,6 +24,7 @@ import {
   backToBackFrom,
   AGENT_OUT_STATES,
   isWaiting,
+  paidFromBank,
 } from '@jiffo/shared';
 import type { z } from 'zod';
 import { APP_CONFIG, AppConfig } from '../config/app-config';
@@ -40,6 +41,8 @@ import {
   paymentCards,
   payments,
   users,
+  PAID_CHANGES,
+  type PaymentIntent,
 } from '../db/schema';
 import { CountriesService } from '../countries/countries.service';
 import { ServiceAreasService } from '../countries/service-areas';
@@ -49,8 +52,16 @@ import { decrypt, encrypt, errandPinKey, numericCode, pinDigest, safeEqual } fro
 import { ApiError, badRequest, conflict, forbidden, locked, notFound, tooMany, unprocessable } from '../common/errors';
 import { CardsService, cardView } from '../money/cards.service';
 import { NeedsFunding } from '../money/errand-money';
-import { chargeRefusal, ErrandPaymentsService } from '../money/errand-payments.service';
-import { PaymentsService } from '../money/payments.service';
+import {
+  bankPaymentView,
+  chargeRefusal,
+  ErrandPaymentsService,
+  paymentNeeded,
+  paymentPending,
+  type BankPaymentView,
+  type PayChoice,
+} from '../money/errand-payments.service';
+import { PaymentsService, type ErrandPaymentRecorded } from '../money/payments.service';
 import { refuseUnknownFields } from '../common/zod-body';
 import { ERRAND_TIMERS, type ErrandTimerJob, type ErrandTimers } from '../timers/errand-timers';
 import { CustomerFundsLow, WalletService, type DisputeSplit } from '../money/wallet.service';
@@ -199,6 +210,19 @@ export interface Alongside {
   }>;
 }
 
+/**
+ * Who answers for a payment a change needs: the customer, there in the app; nobody (an agent accepting); support;
+ * or nobody because the change was paid for already, from the customer's bank.
+ */
+type Payer = 'customer' | 'absent' | 'support' | 'paid';
+
+/** How the customer said to pay for a change, and the change, for a payment from their bank to make once it is in. */
+interface FundingChoice {
+  pay?: PayChoice;
+  event?: string;
+  data?: Record<string, unknown>;
+}
+
 @Injectable()
 export class ErrandsService implements OnModuleInit {
   private readonly logger = new Logger('Errands');
@@ -231,8 +255,9 @@ export class ErrandsService implements OnModuleInit {
 
   onModuleInit() {
     this.timers.setHandler((job) => this.applyTimer(job));
-    // A card payment for an errand waiting for it, recorded however its news came: back to agents.
-    this.payments.whenErrandPaid((errandId) => this.paymentArrived(errandId));
+    // A payment toward an errand, recorded however its news came: out to agents if it was waiting for it, the
+    // change it was paid for made, the agent told of a tip.
+    this.payments.whenErrandPaid((recorded) => this.paymentRecorded(recorded));
   }
 
   /* ---------- Reading ---------- */
@@ -260,7 +285,11 @@ export class ErrandsService implements OnModuleInit {
     // The card an errand is paid with, for its customer only.
     const cardOf = (r: ErrandRow) => (roleOf(r) === 'customer' ? r.cardId : null);
     const cardIds = [...new Set(rows.map(cardOf).filter((id): id is string => !!id))];
-    const [stops, people, locks, cards] = await Promise.all([
+    // A payment from the bank waiting for the customer's money, for them only, while it can still count.
+    const bankIds = rows
+      .filter((r) => roleOf(r) === 'customer' && r.status !== 'cancelled' && r.status !== 'expired')
+      .map((r) => r.id);
+    const [stops, people, locks, cards, waiting] = await Promise.all([
       this.db.select().from(errandStops).where(inArray(errandStops.errandId, ids)),
       this.people(rows),
       withItems.length
@@ -272,9 +301,59 @@ export class ErrandsService implements OnModuleInit {
       cardIds.length
         ? this.db.select().from(paymentCards).where(inArray(paymentCards.id, cardIds))
         : Promise.resolve([]),
+      bankIds.length
+        ? this.db
+            .select()
+            .from(payments)
+            .where(
+              and(
+                inArray(payments.errandId, bankIds),
+                eq(payments.status, 'pending'),
+                inArray(payments.method, ['transfer', 'ussd']),
+                isNotNull(payments.instructions),
+                or(isNull(payments.expiresAt), gt(payments.expiresAt, new Date())),
+              ),
+            )
+            .orderBy(desc(payments.createdAt))
+        : Promise.resolve([]),
     ]);
     const locked = new Set(locks.map((l) => l.errandId));
     const cardsBy = new Map(cards.map((c) => [c.id, cardView(c)]));
+    // A tip asked of the bank is no longer wanted once the agent was tipped, however that was paid.
+    const tipAsked = [...new Set(waiting.filter((p) => p.purpose === 'tip').map((p) => p.errandId!))];
+    const tipped = new Set(
+      tipAsked.length
+        ? (
+            await this.db
+              .select({ key: journalEntries.key })
+              .from(journalEntries)
+              .where(
+                inArray(
+                  journalEntries.key,
+                  tipAsked.map((id) => `errand:${id}:tip`),
+                ),
+              )
+          ).map((j) => j.key.split(':')[1])
+        : [],
+    );
+    const rowsBy = new Map(rows.map((r) => [r.id, r]));
+    /**
+     * Still what the errand waits for, so still shown: the errand's own payment while it waits for one, a change's
+     * while the errand is as it was asked for, a tip's until the agent is tipped. Paid all the same, the money is kept
+     * with the errand and goes back at the end.
+     */
+    const wanted = (p: (typeof waiting)[number]) => {
+      const r = rowsBy.get(p.errandId!);
+      if (!r) return false;
+      if (p.intent) return p.intent.version === r.version;
+      if (p.purpose === 'tip') return r.status === 'completed' && !tipped.has(r.id);
+      return r.status === 'awaiting_payment';
+    };
+    // The newest still wanted, for each errand.
+    const bankBy = new Map<string, BankPaymentView>();
+    for (const p of waiting) {
+      if (p.errandId && !bankBy.has(p.errandId) && wanted(p)) bankBy.set(p.errandId, bankPaymentView(p));
+    }
     const stopsBy = new Map<string, StopRow[]>();
     for (const s of stops) stopsBy.set(s.errandId, [...(stopsBy.get(s.errandId) ?? []), s]);
     return rows.map((r) =>
@@ -285,6 +364,7 @@ export class ErrandsService implements OnModuleInit {
         roleOf(r),
         locked.has(r.id),
         cardsBy.get(cardOf(r) ?? '') ?? null,
+        bankBy.get(r.id) ?? null,
       ),
     );
   }
@@ -649,10 +729,13 @@ export class ErrandsService implements OnModuleInit {
       throw unprocessable('schedule_too_soon', 'Schedule at least 15 minutes ahead, or send it now');
     }
     // Nothing is held until an agent accepts: a card is charged then, and a wallet must cover the errand before
-    // it goes out.
+    // it goes out. Paid from the bank, it waits for the customer's money before it goes out at all.
     const serviceFeeKobo = serviceFee(input.feeKobo, settings.fees);
     const card = input.payWith === 'card' ? await this.cards.payable(auth, input.cardId) : null;
-    if (!card) await this.assertWalletCovers(customer.id, country, input.feeKobo, settings, 'send this errand');
+    if (input.payWith === 'wallet') {
+      await this.assertWalletCovers(customer.id, country, input.feeKobo, settings, 'send this errand');
+    }
+    const status: ErrandState = paidFromBank(input.payWith) ? 'awaiting_payment' : 'requested';
 
     const created = await this.db.transaction(async (tx) => {
       // Shares the lock a suspension takes, so an errand can't slip in while the account is being suspended.
@@ -675,10 +758,10 @@ export class ErrandsService implements OnModuleInit {
           buy: input.buy ?? category.buyDefault,
           urgent: input.urgent,
           description: input.description,
-          status: 'requested',
+          status,
           feeKobo: input.feeKobo,
           serviceFeeKobo,
-          payWith: card ? 'card' : 'wallet',
+          payWith: input.payWith,
           cardId: card?.id ?? null,
           scheduledFor: input.scheduledFor ?? null,
           settingsVersion: version,
@@ -700,22 +783,13 @@ export class ErrandsService implements OnModuleInit {
         errandId: errand!.id,
         event: 'create',
         fromStatus: null,
-        toStatus: 'requested',
+        toStatus: status,
         actorRole: 'customer',
         actorId: customer.id,
       });
       await this.scheduleTimers(errand!, settings);
-      // Still waiting after a while: the customer is asked whether to raise the fee (docs/matching.md, M8). Not
-      // for one scheduled for later, which waits on the board by design.
-      if (!errand!.scheduledFor || errand!.scheduledFor.getTime() <= Date.now()) {
-        const minutes = errand!.urgent
-          ? settings.timers.raisePricePromptMinutes
-          : settings.timers.boardRaisePromptMinutes;
-        await this.timers.schedule(
-          { errandId: errand!.id, event: 'raise_prompt', status: 'requested', version: errand!.version },
-          minutes * MINUTE_MS,
-        );
-      }
+      // Waiting for its payment, it goes out once paid, and the wait for an agent starts then.
+      if (status === 'requested') await this.scheduleRaisePrompt(errand!, settings);
       return errand!;
     });
     // Moderation flags it for the Risk queue if it asks for cash or money sent, or ends where it starts (E5).
@@ -723,8 +797,10 @@ export class ErrandsService implements OnModuleInit {
     // An urgent errand is offered to one agent at a time (docs/matching.md, M6), the first offer with the other
     // errands sent in its state just now (M5).
     await this.offers.errandCreated(created);
-    // On the board for agents around it at once (M11), unless offered one at a time instead.
-    if (!created.urgent || !settings.matching.offers) this.realtime.boardChanged(created.id, 'added');
+    // On the board for agents around it at once (M11), unless offered one at a time instead, or not paid for yet.
+    if (created.status === 'requested' && (!created.urgent || !settings.matching.offers)) {
+      this.realtime.boardChanged(created.id, 'added');
+    }
 
     return this.viewOne(created, 'customer', auth.userId);
   }
@@ -1051,10 +1127,13 @@ export class ErrandsService implements OnModuleInit {
     return agentEarnsKobo(this.countries, errand, tier);
   }
 
-  /** Runs one event from the customer or agent app through the state machine. */
-  async transition(errandId: string, auth: AuthContext, input: ErrandEventInput) {
+  /**
+   * Runs one event from the customer or agent app through the state machine. `paid`: the change a payment from the
+   * customer's bank was made for, now the money is in; short all the same, nothing more is asked for.
+   */
+  async transition(errandId: string, auth: AuthContext, input: ErrandEventInput, paid = false) {
     try {
-      return await this.runTransition(errandId, auth, input);
+      return await this.runTransition(errandId, auth, input, paid);
     } catch (error) {
       // An agent tried to accept but the customer's wallet no longer covers it: tell the customer.
       if (error instanceof CustomerFundsLow) await this.notifier.customerFundsLow(errandId);
@@ -1062,7 +1141,7 @@ export class ErrandsService implements OnModuleInit {
     }
   }
 
-  private async runTransition(errandId: string, auth: AuthContext, input: ErrandEventInput) {
+  private async runTransition(errandId: string, auth: AuthContext, input: ErrandEventInput, paid: boolean) {
     // An event's data holds only the fields that event takes, and an event that takes none holds none.
     if (Object.prototype.hasOwnProperty.call(EVENT_DATA, input.event)) {
       refuseUnknownFields(EVENT_DATA[input.event as keyof typeof EVENT_DATA], input.data, ['data']);
@@ -1091,8 +1170,9 @@ export class ErrandsService implements OnModuleInit {
         throw conflict('errand_changed', 'This errand changed. Refresh and try again.', { version: current.version });
       }
       nextState(current.status, input.event, transitionContext(current, precheckActor));
-      // Paid by card, the card is charged when an agent accepts at the new fee.
-      if (input.event === 'raise_fee' && current.payWith !== 'card') {
+      // From the wallet, it must cover the new fee. Paid by card, the card is charged when an agent accepts at the new
+      // fee; from the bank, the difference is paid before it goes up (WalletService).
+      if (input.event === 'raise_fee' && current.payWith === 'wallet') {
         const { amountKobo } = this.parse('raise_fee', input.data);
         await this.assertWalletCovers(current.customerId, current.countryCode, amountKobo, settings, 'raise the fee');
       }
@@ -1112,8 +1192,9 @@ export class ErrandsService implements OnModuleInit {
 
     const { settings: live } = await this.countries.currentSettings(auth.countryCode);
     // An agent accepting is the one time the customer isn't there for their card.
-    const payer = input.event === 'accept' && auth.app === 'agent' ? 'absent' : 'customer';
-    const outcome = await this.withFunding(errandId, payer, () =>
+    const payer = paid ? 'paid' : input.event === 'accept' && auth.app === 'agent' ? 'absent' : 'customer';
+    const how = { pay: input.pay, event: input.event, data: input.data };
+    const outcome = await this.withFunding(errandId, payer, how, () =>
       this.db.transaction(async (tx) => {
         const [errand] = await tx.select().from(errands).where(eq(errands.id, errandId)).for('update');
         const role = errand ? this.roleFor(errand, auth) : null;
@@ -1184,10 +1265,10 @@ export class ErrandsService implements OnModuleInit {
   }
 
   /**
-   * Runs a change to an errand, first charging its card when it is paid by card and short of what the change
-   * takes, then trying the change again. `payer`: whether the customer is there to answer for their card.
+   * Runs a change to an errand, first paying for what it is short of, then trying the change again: charged to its
+   * card, or as `how.pay` says. `payer`: whether the customer is there to answer for a payment.
    */
-  private async withFunding<T>(errandId: string, payer: 'customer' | 'absent' | 'support', change: () => Promise<T>) {
+  private async withFunding<T>(errandId: string, payer: Payer, how: FundingChoice, change: () => Promise<T>) {
     for (let charges = 0; ; charges += 1) {
       try {
         return await change();
@@ -1195,27 +1276,67 @@ export class ErrandsService implements OnModuleInit {
         if (!(error instanceof NeedsFunding)) throw error;
         // Still short after a charge: the errand changed meanwhile, so the caller looks again.
         if (charges >= 2) throw conflict('errand_changed', 'This errand changed. Refresh and try again.');
-        await this.fund(errandId, error, payer);
+        await this.fund(errandId, error, payer, how);
       }
     }
   }
 
-  /** Charges the errand's card what a change needs. Turned down, the caller is told why. */
-  private async fund(errandId: string, need: NeedsFunding, payer: 'customer' | 'absent' | 'support') {
-    const outcome = await this.errandPayments.charge({
+  /**
+   * Pays for what a change needs: charged to the card the customer chose, or the errand's own; or asked of their
+   * bank, the change then made once the money is in (paymentRecorded). Without a card, the customer is asked how
+   * to pay; with nobody there, it can't be paid for.
+   */
+  private async fund(errandId: string, need: NeedsFunding, payer: Payer, how: FundingChoice) {
+    const [errand] = await this.db.select({ payWith: errands.payWith }).from(errands).where(eq(errands.id, errandId));
+    if (!errand) throw notFound('errand_not_found', 'Errand not found');
+    // Nothing more is asked for a change already paid for, short all the same.
+    if (payer === 'paid') throw paymentNeeded(need.shortKobo);
+    const choice: PayChoice | null =
+      (payer === 'customer' ? how.pay : undefined) ?? (errand.payWith === 'card' ? { method: 'card' } : null);
+    if (!choice) {
+      if (payer === 'support') {
+        throw conflict('customer_funds_low', "The customer hasn't paid that much toward this errand. Charge less.");
+      }
+      if (payer === 'absent') {
+        // An agent accepting an errand short of what it was paid: it waits for its customer to pay the rest.
+        await this.paymentFailed(errandId, 'not_paid');
+        throw conflict('customer_payment_failed', "The customer's payment didn't go through. Try another errand.");
+      }
+      throw paymentNeeded(need.shortKobo);
+    }
+    if (choice.method === 'card') {
+      const outcome = await this.errandPayments.charge({
+        errandId,
+        purpose: 'errand',
+        amountKobo: need.shortKobo,
+        seen: need.seen,
+        present: payer === 'customer',
+        cardId: choice.cardId,
+      });
+      if (outcome.status === 'paid' || outcome.status === 'changed') return;
+      if (outcome.status === 'declined' && payer === 'absent') {
+        // An agent accepting, with nobody to ask: the errand waits for its customer to pay, and the agent moves on.
+        await this.paymentFailed(errandId, outcome.reason);
+        throw conflict('customer_payment_failed', "The customer's payment didn't go through. Try another errand.");
+      }
+      throw chargeRefusal(outcome);
+    }
+    const event = PAID_CHANGES.find((e) => e === how.event);
+    const intent: PaymentIntent | null = event ? { event, version: need.seen.version, data: how.data ?? {} } : null;
+    const outcome = await this.errandPayments.startFromBank({
       errandId,
       purpose: 'errand',
+      method: choice.method,
+      bank: choice.method === 'ussd' ? choice.bank : undefined,
       amountKobo: need.shortKobo,
       seen: need.seen,
-      present: payer === 'customer',
+      intent,
     });
-    if (outcome.status === 'paid' || outcome.status === 'changed') return;
-    if (outcome.status === 'declined' && payer === 'absent') {
-      // An agent accepting, with nobody to ask: the errand waits for its customer to pay, and the agent moves on.
-      await this.paymentFailed(errandId, outcome.reason);
-      throw conflict('customer_payment_failed', "The customer's payment didn't go through. Try another errand.");
+    if (outcome.status === 'changed') return;
+    if (outcome.status === 'busy') {
+      throw conflict('errand_being_paid', 'A payment for this errand is going through. Try again in a minute.');
     }
-    throw chargeRefusal(outcome);
+    throw paymentPending(outcome.payment);
   }
 
   /** The card was turned down as an agent accepted: off the board until the customer pays, or the wait runs out. */
@@ -1230,7 +1351,7 @@ export class ErrandsService implements OnModuleInit {
     if (result) await this.announce([result]);
   }
 
-  /** Money reached an errand waiting for it: back to agents once it covers the fee. */
+  /** Money reached an errand waiting for it: out to agents once it covers the fee. */
   async paymentArrived(errandId: string) {
     const money = await this.settingsOf(errandId);
     if (!money) return;
@@ -1239,9 +1360,48 @@ export class ErrandsService implements OnModuleInit {
       if (errand?.status !== 'awaiting_payment') return null;
       const paidKobo = await this.errandPayments.paidFor(errand.id, errand.countryCode, tx);
       if (paidKobo < errand.feeKobo + errand.serviceFeeKobo) return null;
-      return this.systemChange(tx, errand, 'payment_received', {}, {}, money);
+      const out = await this.systemChange(tx, errand, 'payment_received', {}, {}, money);
+      await this.scheduleRaisePrompt(out.after, money.settings);
+      return out;
     });
     if (result) await this.announce([result]);
+  }
+
+  /**
+   * A payment toward an errand, just recorded: the customer's screen looks again, an errand waiting for it goes out
+   * to agents, the change the customer paid for is made if the errand is still as it was, and the agent hears of a tip.
+   */
+  private async paymentRecorded({ payment, errandStatus, tipped }: ErrandPaymentRecorded) {
+    const errandId = payment.errandId;
+    if (!errandId) return;
+    this.notifier.paymentRecorded(errandId, payment.userId);
+    if (tipped) await this.notifier.tipped(errandId, payment.paidKobo ?? payment.amountKobo);
+    if (errandStatus === 'awaiting_payment') return this.paymentArrived(errandId);
+    if (payment.intent) await this.makePaidChange(errandId, payment.intent);
+  }
+
+  /**
+   * The change a payment from the customer's bank was made for, made now the money is in, as the customer: unless
+   * the errand changed meanwhile, when the money stays with it for whatever comes next, and goes back at the end.
+   */
+  private async makePaidChange(errandId: string, intent: PaymentIntent) {
+    const [errand] = await this.db.select().from(errands).where(eq(errands.id, errandId));
+    if (!errand || errand.version !== intent.version) return;
+    const customer: AuthContext = {
+      userId: errand.customerId,
+      sessionId: 'payment',
+      deviceId: 'payment',
+      app: 'customer',
+      countryCode: errand.countryCode,
+    };
+    await this.transition(
+      errandId,
+      customer,
+      { event: intent.event, version: intent.version, data: intent.data },
+      true,
+    ).catch((error: Error) =>
+      this.logger.warn(`Errand ${errandId}: ${intent.event} was paid for but not made: ${error.message}`),
+    );
   }
 
   /** A change the system makes, inside the caller's transaction with the errand locked. */
@@ -1261,31 +1421,69 @@ export class ErrandsService implements OnModuleInit {
   }
 
   /**
-   * The customer pays for an errand whose card was turned down: with the card named, kept as the errand's card
-   * from then on. Once paid, it goes back to agents.
+   * The customer pays for an errand waiting for its payment: sent to be paid from the bank, or its card turned down.
+   * By card (the one named; an errand paid by card keeps it from then on), charged at once; or from the bank, by a
+   * transfer or USSD, shown in the errand (`payment`) until the money is in. Once paid, it goes out to agents.
    */
-  async pay(errandId: string, auth: AuthContext, cardId?: string) {
+  async pay(
+    errandId: string,
+    auth: AuthContext,
+    choice: { method?: PayChoice['method']; cardId?: string; bank?: string },
+  ) {
     const { errand, role } = await this.load(errandId, auth);
     if (role !== 'customer') throw notFound('errand_not_found', 'Errand not found');
-    if (errand.payWith !== 'card' || errand.status !== 'awaiting_payment') {
+    if (errand.status !== 'awaiting_payment') {
       throw conflict('not_awaiting_payment', "This errand isn't waiting for a payment");
     }
-    const card = await this.cards.payable(auth, cardId ?? errand.cardId ?? undefined);
-    if (card.id !== errand.cardId) {
+    // A card or a bank named says how; with neither, the way the errand was sent to be paid.
+    const method =
+      choice.method ??
+      (choice.cardId
+        ? 'card'
+        : choice.bank
+          ? 'ussd'
+          : errand.payWith === 'ussd'
+            ? 'ussd'
+            : errand.payWith === 'card'
+              ? 'card'
+              : 'transfer');
+    const card = method === 'card' ? await this.cards.payable(auth, choice.cardId ?? errand.cardId ?? undefined) : null;
+    if (card && errand.payWith === 'card' && card.id !== errand.cardId) {
       await this.db.update(errands).set({ cardId: card.id, updatedAt: new Date() }).where(eq(errands.id, errand.id));
+    }
+    if (method === 'ussd' && !choice.bank) {
+      throw unprocessable('ussd_bank_needed', 'Choose the bank you are paying from');
     }
     const needKobo = errand.feeKobo + errand.serviceFeeKobo;
     const paidKobo = await this.errandPayments.paidFor(errand.id, errand.countryCode);
     if (paidKobo < needKobo) {
-      const outcome = await this.errandPayments.charge({
-        errandId,
-        purpose: 'errand',
-        amountKobo: needKobo - paidKobo,
-        seen: { version: errand.version, paidKobo },
-        present: true,
-        cardId: card.id,
-      });
-      if (outcome.status !== 'paid' && outcome.status !== 'changed') throw chargeRefusal(outcome);
+      const seen = { version: errand.version, paidKobo };
+      if (card) {
+        const outcome = await this.errandPayments.charge({
+          errandId,
+          purpose: 'errand',
+          amountKobo: needKobo - paidKobo,
+          seen,
+          present: true,
+          cardId: card.id,
+        });
+        if (outcome.status !== 'paid' && outcome.status !== 'changed') throw chargeRefusal(outcome);
+      } else {
+        const outcome = await this.errandPayments.startFromBank({
+          errandId,
+          purpose: 'errand',
+          method: method === 'ussd' ? 'ussd' : 'transfer',
+          bank: choice.bank,
+          amountKobo: needKobo - paidKobo,
+          seen,
+          intent: null,
+        });
+        if (outcome.status === 'changed')
+          throw conflict('errand_changed', 'This errand changed. Refresh and try again.');
+        if (outcome.status === 'busy') {
+          throw conflict('errand_being_paid', 'A payment for this errand is going through. Try again in a minute.');
+        }
+      }
     }
     await this.paymentArrived(errand.id);
     return this.get(errandId, auth);
@@ -1409,7 +1607,7 @@ export class ErrandsService implements OnModuleInit {
       throw badRequest('split_not_allowed', 'Only settling a dispute shares out the money');
     }
     // Settling may charge the customer's card for items they never locked, with them not there to confirm it.
-    const result = await this.withFunding(errandId, 'support', () =>
+    const result = await this.withFunding(errandId, 'support', {}, () =>
       this.db.transaction(async (tx) => {
         const [errand] = await tx.select().from(errands).where(eq(errands.id, errandId)).for('update');
         if (!errand) throw notFound('errand_not_found', 'Errand not found');
@@ -1853,6 +2051,19 @@ export class ErrandsService implements OnModuleInit {
    * The errand still waits as it was sent, its fee never raised: the customer is asked to raise it, or keep waiting.
    * Nothing is asked once anything changed (a raise, a new price, an agent), as the version then differs.
    */
+  /**
+   * Still waiting after a while, the customer is asked whether to raise the fee (docs/matching.md, M8). Not for one
+   * scheduled for later, which waits on the board by design.
+   */
+  private async scheduleRaisePrompt(errand: ErrandRow, settings: CountrySettings) {
+    if (errand.scheduledFor && errand.scheduledFor.getTime() > Date.now()) return;
+    const minutes = errand.urgent ? settings.timers.raisePricePromptMinutes : settings.timers.boardRaisePromptMinutes;
+    await this.timers.schedule(
+      { errandId: errand.id, event: 'raise_prompt', status: 'requested', version: errand.version },
+      minutes * MINUTE_MS,
+    );
+  }
+
   private async promptRaise(job: ErrandTimerJob) {
     const [errand] = await this.db.select().from(errands).where(eq(errands.id, job.errandId));
     if (!errand || errand.status !== 'requested' || errand.version !== job.version) return;

@@ -82,7 +82,7 @@ describe('saved cards', () => {
   const alerts = async (kind: string) =>
     (
       (await request(t.http).get('/v1/admin/alerts?country=NG').set(finance.headers).expect(200)).body as {
-        alerts: Array<{ kind: string; resolvedAt: string | null; data: Record<string, unknown> }>;
+        alerts: Array<{ kind: string; message: string; resolvedAt: string | null; data: Record<string, unknown> }>;
       }
     ).alerts.filter((a) => a.kind === kind && !a.resolvedAt);
   /** Where the return page sends the browser: its refresh and its link must agree. */
@@ -580,6 +580,22 @@ describe('saved cards', () => {
       await deliverWebhook(t, t.payments.settleRefund(byHand.refundId, 'processed')).expect(200);
       expect(await refundOf(reference)).toMatchObject({ status: 'processed', providerRefundId: byHand.refundId });
       expect(await journal(`refund:${refund.id}`)).toEqual({ refunds_in_transit: 5_000, provider_cash: -5_000 });
+    });
+
+    it("flags at once a refund that waits for the customer's bank account, and closes it once it goes back", async () => {
+      const customer = await signIn(t, 'customer');
+      const { reference } = await addCard(customer);
+      const refund = await refundOf(reference);
+      // Paystack can't tell where the money came from, and holds the refund until someone gives it an account.
+      await deliverWebhook(t, t.payments.settleRefund(refund.providerRefundId!, 'needs-attention')).expect(200);
+      expect(await refundOf(reference)).toMatchObject({ status: 'pending' });
+      const [flagged] = (await alerts('refund_needs_account')).filter((a) => a.data.refundId === refund.id);
+      expect(flagged).toMatchObject({ data: { reference, paymentId: refund.paymentId } });
+      expect(flagged!.message).toMatch(/bank account/);
+      // Once support has entered it and the money is back, it closes as any other, and so does the alert.
+      await deliverWebhook(t, t.payments.settleRefund(refund.providerRefundId!, 'processed')).expect(200);
+      expect(await refundOf(reference)).toMatchObject({ status: 'processed' });
+      expect((await alerts('refund_needs_account')).filter((a) => a.data.refundId === refund.id)).toEqual([]);
     });
 
     it('follows a refund whose news never comes, and flags one that takes too long', async () => {

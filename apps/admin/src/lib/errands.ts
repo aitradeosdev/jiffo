@@ -1,6 +1,6 @@
 import 'server-only';
 import { cache } from 'react';
-import type { ErrandState } from '@jiffo/shared';
+import type { ErrandState, PayWith } from '@jiffo/shared';
 import { api } from './api';
 
 /** How each status reads in the panel, and its badge colour. */
@@ -83,8 +83,17 @@ export const JOURNAL: Record<string, string> = {
   settle: 'Paid out at the hand-off',
   tip: 'Tip',
   card_payment: 'Card payment',
-  errand_refund: 'Returned to the card',
+  bank_payment: 'Bank payment',
+  errand_refund: 'Given back to the customer',
   adjustment: 'Adjustment by Jiffo support',
+};
+
+/** How a customer pays for an errand, as support reads it. */
+export const PAID_WITH: Record<PayWith, string> = {
+  wallet: 'Wallet',
+  card: 'Card',
+  transfer: 'Bank transfer',
+  ussd: 'USSD',
 };
 
 export interface PersonRef {

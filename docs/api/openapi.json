@@ -6592,7 +6592,9 @@
                     "type": "string",
                     "enum": [
                       "wallet",
-                      "card"
+                      "card",
+                      "transfer",
+                      "ussd"
                     ]
                   },
                   "cardId": {
@@ -6959,6 +6961,61 @@
                       "type": "string"
                     },
                     "additionalProperties": {}
+                  },
+                  "pay": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "method": {
+                            "type": "string",
+                            "const": "card"
+                          },
+                          "cardId": {
+                            "type": "string",
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          }
+                        },
+                        "required": [
+                          "method",
+                          "cardId"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "method": {
+                            "type": "string",
+                            "const": "transfer"
+                          }
+                        },
+                        "required": [
+                          "method"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "method": {
+                            "type": "string",
+                            "const": "ussd"
+                          },
+                          "bank": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 20
+                          }
+                        },
+                        "required": [
+                          "method",
+                          "bank"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
                   }
                 },
                 "required": [
@@ -7186,10 +7243,23 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "method": {
+                    "type": "string",
+                    "enum": [
+                      "card",
+                      "transfer",
+                      "ussd"
+                    ]
+                  },
                   "cardId": {
                     "type": "string",
                     "format": "uuid",
                     "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "bank": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 20
                   }
                 },
                 "additionalProperties": false
@@ -7395,6 +7465,61 @@
                     "type": "integer",
                     "exclusiveMinimum": 0,
                     "maximum": 10000000
+                  },
+                  "pay": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "method": {
+                            "type": "string",
+                            "const": "card"
+                          },
+                          "cardId": {
+                            "type": "string",
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          }
+                        },
+                        "required": [
+                          "method",
+                          "cardId"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "method": {
+                            "type": "string",
+                            "const": "transfer"
+                          }
+                        },
+                        "required": [
+                          "method"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "method": {
+                            "type": "string",
+                            "const": "ussd"
+                          },
+                          "bank": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 20
+                          }
+                        },
+                        "required": [
+                          "method",
+                          "bank"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
                   }
                 },
                 "required": [
@@ -7413,7 +7538,7 @@
             "description": "An error"
           }
         },
-        "x-rate-limit": "default",
+        "x-rate-limit": "paid",
         "x-apps": [
           "customer"
         ]
@@ -7790,6 +7915,31 @@
               "type": "string",
               "format": "uuid"
             }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done"
+          },
+          "default": {
+            "description": "An error"
+          }
+        },
+        "x-rate-limit": "default",
+        "x-apps": [
+          "customer"
+        ]
+      }
+    },
+    "/v1/payment-methods/ussd-banks": {
+      "get": {
+        "operationId": "CardsController.ussdBanks",
+        "tags": [
+          "Cards"
+        ],
+        "security": [
+          {
+            "app": []
           }
         ],
         "responses": {

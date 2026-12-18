@@ -2,11 +2,11 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { ReactNode } from 'react';
-import { adminErrandPermission, type ErrandState } from '@jiffo/shared';
+import { adminErrandPermission, type ErrandState, type PayWith } from '@jiffo/shared';
 import { ChatList, WHO, type ChatMessage } from '@/components/chat-list';
 import { Badge, Card, Notice } from '@/components/ui';
 import { api, ApiError, getCountry, getMe } from '@/lib/api';
-import { ACCOUNT, EVENT, getCategories, JOURNAL, nameOf, STATUS, type PersonRef } from '@/lib/errands';
+import { ACCOUNT, EVENT, getCategories, JOURNAL, nameOf, PAID_WITH, STATUS, type PersonRef } from '@/lib/errands';
 import { cardName, dateTime, money } from '@/lib/format';
 import { answerText, duration, OFFER_STATUS, partsText, type OfferStatus } from '@/lib/matching';
 import { ActionsForm } from './actions-form';
@@ -39,7 +39,7 @@ interface Detail {
     feeKobo: number;
     serviceFeeKobo: number;
     itemAmountKobo: number | null;
-    payWith: 'wallet' | 'card';
+    payWith: PayWith;
     scheduledFor: string | null;
     agentTier: string | null;
     pinAttempts: number;
@@ -435,6 +435,8 @@ export default async function ErrandPage({
                   jiffoKobo: d.money.standard.jiffoKobo,
                   chargeableKobo: d.money.chargeableKobo,
                   customerBalanceKobo: d.money.customerBalanceKobo,
+                  paidWith: e.payWith,
+                  paidKobo: d.money.paidKobo,
                   card: e.payWith === 'card' ? d.money.card : null,
                 }}
               />
@@ -508,13 +510,13 @@ export default async function ErrandPage({
               ) : null}
               <dt className="text-ink-3">Paid with</dt>
               <dd className="text-right font-semibold">
-                {e.payWith === 'card' ? (d.money.card ? cardName(d.money.card) : 'Card') : 'Wallet'}
+                {e.payWith === 'card' ? (d.money.card ? cardName(d.money.card) : 'Card') : PAID_WITH[e.payWith]}
               </dd>
               <dt className="text-ink-3">Held now</dt>
               <dd className="text-right font-bold">{naira(d.money.heldFeeKobo + d.money.heldItemsKobo)}</dd>
               {d.money.paidKobo > 0 ? (
                 <>
-                  <dt className="text-ink-3">Paid by card, not held</dt>
+                  <dt className="text-ink-3">Paid, not held</dt>
                   <dd className="text-right font-semibold">{naira(d.money.paidKobo)}</dd>
                 </>
               ) : null}

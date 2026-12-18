@@ -1,6 +1,7 @@
 import { allowedEvents, type Actor, type ErrandEvent, type TransitionContext } from '@jiffo/shared';
 import type { errandStops, errands } from '../db/schema';
 import type { cardView } from '../money/cards.service';
+import type { BankPaymentView } from '../money/errand-payments.service';
 
 type CardView = ReturnType<typeof cardView>;
 
@@ -60,6 +61,8 @@ export function errandView(
   itemsLocked = false,
   /** The card it is paid with, shown to its customer only. */
   card: CardView | null = null,
+  /** A payment from the customer's bank waiting for their money, shown to them only. */
+  payment: BankPaymentView | null = null,
 ) {
   return {
     id: errand.id,
@@ -76,9 +79,14 @@ export function errandView(
     pendingOfferKobo: errand.pendingOfferKobo,
     itemAmountKobo: errand.itemAmountKobo,
     itemsLocked,
-    /** From the wallet, or with a saved card, charged when an agent accepts. */
+    /**
+     * From the wallet; with a saved card, charged when an agent accepts; or from the bank (transfer, ussd), paid
+     * before it goes out.
+     */
     payWith: errand.payWith,
     card,
+    /** What the customer has to pay from their bank, and how, while the money hasn't come. */
+    payment,
     scheduledFor: errand.scheduledFor,
     settingsVersion: errand.settingsVersion,
     stops: [...stops]

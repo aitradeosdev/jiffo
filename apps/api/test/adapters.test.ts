@@ -148,6 +148,43 @@ describe('Paystack payments', () => {
     });
   });
 
+  it('gives a USSD code to dial from GTBank, under our reference', async () => {
+    const { impl, calls } = fakeFetch(() =>
+      ok({
+        reference: 'je-2',
+        status: 'pay_offline',
+        display_text: 'Please dial *737*33*4*18791# on your mobile phone to complete the transaction',
+        ussd_code: '*737*33*4*18791#',
+      }),
+    );
+    const adapter = new PaystackPaymentsAdapter('sk_test_1', 'https://api.example.test', impl);
+    expect(await adapter.ussdBanks()).toEqual([{ code: '737', name: 'GTBank' }]);
+    expect(
+      await adapter.startUssdPayment({
+        reference: 'je-2',
+        amountKobo: 275_000,
+        email: 'u@customers.jiffoapp.com',
+        bank: '737',
+      }),
+    ).toEqual({ code: '*737*33*4*18791#' });
+    expect(calls[0]!.url).toBe('https://api.example.test/charge');
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({
+      email: 'u@customers.jiffoapp.com',
+      amount: 275_000,
+      reference: 'je-2',
+      ussd: { type: '737' },
+    });
+    // No code to give the customer is no payment they can make.
+    const bare = new PaystackPaymentsAdapter(
+      'sk',
+      'https://api.example.test',
+      fakeFetch(() => ok({ status: 'pay_offline' })).impl,
+    );
+    await expect(
+      bare.startUssdPayment({ reference: 'je-3', amountKobo: 1, email: 'u@customers.jiffoapp.com', bank: '737' }),
+    ).rejects.toThrow(/no USSD code/);
+  });
+
   it('reads the verified amount, fees and sender', async () => {
     const { impl, calls } = fakeFetch(() =>
       ok({
@@ -276,7 +313,11 @@ describe('Paystack payments', () => {
     expect((await adapter.verifyRefund('3018284')).status).toBe('failed');
     // Waiting at Paystack for the customer's bank details: still on its way, and the reason says why.
     status = 'needs-attention';
-    expect(await adapter.verifyRefund('3018284')).toEqual({ status: 'pending', reason: 'needs-attention' });
+    expect(await adapter.verifyRefund('3018284')).toEqual({
+      status: 'pending',
+      reason: 'needs-attention',
+      needsAccount: true,
+    });
   });
 
   it("lists a payment's refunds, so one whose answer was lost is found before it is asked again", async () => {
@@ -1468,6 +1509,48 @@ describe('Flutterwave payments', () => {
       answer = () => refused(message, status);
       await expect(flw.chargeCard(charge)).rejects.toThrow();
     }
+  });
+
+  it('gives a USSD code to dial from the bank picked, in naira', async () => {
+    const { impl, calls } = fakeFetch(
+      () =>
+        new Response(
+          JSON.stringify({
+            status: 'success',
+            message: 'Charge initiated',
+            data: { id: 1_254_764, tx_ref: 'je-4', status: 'pending', payment_code: '9858', amount: 2_750 },
+            meta: { authorization: { mode: 'ussd', note: '*737*000*9858#' } },
+          }),
+        ),
+    );
+    const flw = make(impl);
+    expect(await flw.ussdBanks()).toEqual(
+      expect.arrayContaining([
+        { code: '058', name: 'GTBank' },
+        { code: '057', name: 'Zenith Bank' },
+        { code: '044', name: 'Access Bank' },
+      ]),
+    );
+    expect(
+      await flw.startUssdPayment({
+        reference: 'je-4',
+        amountKobo: 275_000,
+        email: 'u@customers.jiffoapp.com',
+        bank: '058',
+      }),
+    ).toEqual({ code: '*737*000*9858#' });
+    expect(calls[0]!.url).toBe('https://api.flutterwave.test/v3/charges?type=ussd');
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({
+      tx_ref: 'je-4',
+      account_bank: '058',
+      amount: 2_750,
+      currency: 'NGN',
+      email: 'u@customers.jiffoapp.com',
+    });
+    const bare = make(fakeFetch(() => ok({ id: 1, tx_ref: 'je-5', status: 'pending' })).impl);
+    await expect(
+      bare.startUssdPayment({ reference: 'je-5', amountKobo: 1, email: 'u@customers.jiffoapp.com', bank: '058' }),
+    ).rejects.toThrow(/no USSD code/);
   });
 
   it("lists a payment's refunds by Flutterwave's own id for it, in kobo", async () => {

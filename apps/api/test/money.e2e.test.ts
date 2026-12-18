@@ -86,8 +86,7 @@ describe('money', () => {
         .send({ amountKobo: 400_000 })
         .expect(201);
       // What auto-pay does once its delay passes.
-      t.payments.pay(await referenceOf(res.body.id));
-      t.payments.onAutoPaid?.(await referenceOf(res.body.id));
+      t.payments.payByItself(await referenceOf(res.body.id));
       await expect.poll(async () => (await balanceOf(t, person)).balanceKobo).toBe(400_000);
     });
 

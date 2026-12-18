@@ -65,6 +65,11 @@ export class CardsService {
     private readonly countries: CountriesService,
   ) {}
 
+  /** The banks a customer can pay from by USSD, with the payments provider in use. */
+  async ussdBanks() {
+    return { banks: await this.providers.current('payments').ussdBanks() };
+  }
+
   /** The default card first, then the newest. */
   async list(auth: AuthContext) {
     const rows = await this.db

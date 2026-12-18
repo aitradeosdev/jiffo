@@ -121,13 +121,30 @@ export interface PaymentsAdapter {
    * thrown, as the charge may or may not have been taken: it is looked up by its reference later.
    */
   chargeCard(input: { reference: string; amountKobo: number; token: string; email: string }): Promise<CardCharge>;
+  /** The banks whose customers can pay by dialling a code on their phone (USSD), by the provider's code for each. */
+  ussdBanks(): Promise<Bank[]>;
+  /**
+   * A code the customer dials to pay from their account at `bank` (one of ussdBanks), under our reference:
+   * verifyPayment knows it by that, and news of it comes as for any other payment. Throws when the provider gives
+   * no code, as nothing could then be paid.
+   */
+  startUssdPayment(input: {
+    reference: string;
+    amountKobo: number;
+    email: string;
+    bank: string;
+  }): Promise<{ code: string }>;
   /** Gives back all or part of a payment, to wherever it came from. `providerId` from verifyPayment. */
   refund(input: {
     reference: string;
     providerId: string | null;
     amountKobo: number;
   }): Promise<{ refundId: string; status: RefundStatus }>;
-  verifyRefund(refundId: string): Promise<{ status: RefundStatus; reason?: string }>;
+  /**
+   * `needsAccount`: the provider can't tell where the money came from (a bank transfer, say) and holds the refund
+   * until someone gives it the customer's bank account, in its dashboard.
+   */
+  verifyRefund(refundId: string): Promise<{ status: RefundStatus; reason?: string; needsAccount?: boolean }>;
   /**
    * The refunds the provider holds for a payment. Refunds carry no reference of ours, so asking again after a
    * lost answer could give the money back twice: the refund is looked for here first.
@@ -310,6 +327,12 @@ function paystackCard(a: PaystackAuthorization | null | undefined): CardDetails 
   };
 }
 
+/**
+ * Paystack's USSD banks in Nigeria, by the code its charge takes. Only GTBank's *737# is in its API reference now;
+ * its older pages also named UBA (919), Sterling (822) and Zenith (966), to add once Paystack confirms them.
+ */
+const PAYSTACK_USSD: Bank[] = [{ code: '737', name: 'GTBank' }];
+
 /** Pending and processing are both on their way; so is anything new Paystack says (needs-attention, say). */
 const paystackRefund = (status: string): RefundStatus =>
   status === 'processed' ? 'processed' : status === 'failed' ? 'failed' : 'pending';
@@ -388,6 +411,22 @@ export class PaystackPaymentsAdapter implements PaymentsAdapter {
       bankName: data.bank.name,
       expiresAt: data.account_expires_at ? new Date(data.account_expires_at) : input.expiresAt,
     };
+  }
+
+  async ussdBanks() {
+    return PAYSTACK_USSD;
+  }
+
+  /** Charge with USSD: the code comes back at once, and the payment once the customer has dialled it. */
+  async startUssdPayment(input: { reference: string; amountKobo: number; email: string; bank: string }) {
+    const data = await this.call<{ ussd_code?: string | null } | null>('POST', '/charge', {
+      email: input.email,
+      amount: input.amountKobo,
+      reference: input.reference,
+      ussd: { type: input.bank },
+    });
+    if (!data?.ussd_code) throw new PaystackError(502, 'Paystack gave no USSD code to dial');
+    return { code: data.ussd_code };
   }
 
   async verifyPayment(reference: string): Promise<PaymentStatus> {
@@ -473,7 +512,11 @@ export class PaystackPaymentsAdapter implements PaymentsAdapter {
 
   async verifyRefund(refundId: string) {
     const data = await this.call<{ status: string }>('GET', `/refund/${encodeURIComponent(refundId)}`);
-    return { status: paystackRefund(data.status), reason: data.status };
+    return {
+      status: paystackRefund(data.status),
+      reason: data.status,
+      ...(data.status === 'needs-attention' ? { needsAccount: true } : {}),
+    };
   }
 
   /** Listed by the payment's reference; each refund names the payment it gives back, which is checked too. */
@@ -603,7 +646,10 @@ export class FakePaymentsAdapter implements PaymentsAdapter {
       refundedKobo?: number;
     }
   >();
-  readonly refunds = new Map<string, { reference: string; amountKobo: number; status: RefundStatus }>();
+  readonly refunds = new Map<
+    string,
+    { reference: string; amountKobo: number; status: RefundStatus; needsAccount?: boolean }
+  >();
   /** The status the next refund call answers with. */
   nextRefundStatus: RefundStatus = 'pending';
   /** When set, the next refund call is refused outright with this message. */
@@ -642,8 +688,29 @@ export class FakePaymentsAdapter implements PaymentsAdapter {
     private readonly autoPayAfterMs = 0,
   ) {}
 
-  /** Set by the deposits service, so an auto-paid top-up is applied like one confirmed by webhook. */
-  onAutoPaid?: (reference: string) => void;
+  private readonly autoPaid = new Set<(reference: string) => void>();
+  private ussdCodes = 0;
+
+  /**
+   * Development: told of each payment the fake bank makes by itself, as a webhook would tell the API. Each service
+   * listening takes the references that are its own.
+   */
+  whenAutoPaid(listener: (reference: string) => void) {
+    this.autoPaid.add(listener);
+  }
+
+  /** Development: the money for a payment arrives by itself a moment later. */
+  private payLater(reference: string) {
+    if (this.autoPayAfterMs <= 0) return;
+    setTimeout(() => this.payByItself(reference), this.autoPayAfterMs).unref?.();
+  }
+
+  /** What development auto-pay does once its delay passes: the money arrives, and the API is told. */
+  payByItself(reference: string) {
+    if (this.deposits.get(reference)?.status !== 'pending') return;
+    this.pay(reference);
+    for (const listener of this.autoPaid) listener(reference);
+  }
 
   async createTransferDeposit(input: { reference: string; amountKobo: number; expiresAt: Date }) {
     this.deposits.set(input.reference, {
@@ -652,20 +719,31 @@ export class FakePaymentsAdapter implements PaymentsAdapter {
       paidKobo: 0,
       senderName: null,
     });
-    if (this.autoPayAfterMs > 0) {
-      setTimeout(() => {
-        if (this.deposits.get(input.reference)?.status !== 'pending') return;
-        this.pay(input.reference);
-        // As Paystack would: tell the API the money arrived.
-        this.onAutoPaid?.(input.reference);
-      }, this.autoPayAfterMs).unref?.();
-    }
+    this.payLater(input.reference);
     return {
       accountNumber: '9900000001',
       accountName: 'Jiffo Checkout',
       bankName: 'Test Bank',
       expiresAt: input.expiresAt,
     };
+  }
+
+  async ussdBanks() {
+    return [
+      { code: '737', name: 'GTBank' },
+      { code: '966', name: 'Zenith Bank' },
+    ];
+  }
+
+  async startUssdPayment(input: { reference: string; amountKobo: number; bank: string }) {
+    this.deposits.set(input.reference, {
+      amountKobo: input.amountKobo,
+      status: 'pending',
+      paidKobo: 0,
+      senderName: null,
+    });
+    this.payLater(input.reference);
+    return { code: `*${input.bank}*000*${++this.ussdCodes}#` };
   }
 
   /** The customer's transfer arrives. Returns the signed webhook to post to the API. */
@@ -828,10 +906,22 @@ export class FakePaymentsAdapter implements PaymentsAdapter {
       .map(([refundId, r]) => ({ refundId, amountKobo: r.amountKobo, status: r.status }));
   }
 
-  /** The bank finishes (or bounces) a refund. Returns the signed webhook. */
-  settleRefund(refundId: string, status: 'processed' | 'failed') {
+  /**
+   * The bank finishes (or bounces) a refund, or the provider holds it for the customer's bank account
+   * (needs-attention, as Paystack does for some transfers). Returns the signed webhook.
+   */
+  settleRefund(refundId: string, status: 'processed' | 'failed' | 'needs-attention') {
     const refund = this.refunds.get(refundId);
     if (!refund) throw new Error(`No fake refund ${refundId}`);
+    if (status === 'needs-attention') {
+      refund.needsAccount = true;
+      return this.webhook('refund.needs-attention', {
+        id: Math.floor(Math.random() * 1e9),
+        status,
+        transaction_reference: refund.reference,
+      });
+    }
+    refund.needsAccount = false;
     // A refund that bounces is put back in the balance, and the payment can be refunded again.
     if (status === 'failed' && refund.status !== 'failed') {
       this.providerBalanceKobo += refund.amountKobo;
@@ -849,6 +939,7 @@ export class FakePaymentsAdapter implements PaymentsAdapter {
   async verifyRefund(refundId: string) {
     const refund = this.refunds.get(refundId);
     if (!refund) throw new PaystackError(404, 'Refund not found');
+    if (refund.needsAccount) return { status: refund.status, reason: 'needs-attention', needsAccount: true };
     return { status: refund.status, reason: refund.status };
   }
 
@@ -959,9 +1050,30 @@ interface FlutterwaveEnvelope<T> {
   status: string;
   message: string;
   data: T;
-  /** A charge the bank wants the customer to confirm: where they do it. */
-  meta?: { authorization?: { mode?: string; redirect?: string } } | null;
+  /** A charge the bank wants the customer to confirm: where they do it; for USSD, the code to dial. */
+  meta?: { authorization?: { mode?: string; redirect?: string; note?: string } } | null;
 }
+
+/**
+ * The banks Flutterwave takes USSD payments from, by its code for each. Unverified against Flutterwave's docs
+ * (they couldn't be reached): check the list in its dashboard before going live.
+ */
+const FLUTTERWAVE_USSD: Bank[] = [
+  { code: '044', name: 'Access Bank' },
+  { code: '050', name: 'Ecobank' },
+  { code: '070', name: 'Fidelity Bank' },
+  { code: '011', name: 'First Bank' },
+  { code: '214', name: 'FCMB' },
+  { code: '058', name: 'GTBank' },
+  { code: '082', name: 'Keystone Bank' },
+  { code: '221', name: 'Stanbic IBTC' },
+  { code: '232', name: 'Sterling Bank' },
+  { code: '032', name: 'Union Bank' },
+  { code: '033', name: 'UBA' },
+  { code: '215', name: 'Unity Bank' },
+  { code: '035', name: 'Wema Bank' },
+  { code: '057', name: 'Zenith Bank' },
+];
 
 /** Flutterwave works in naira; the core in kobo. */
 const toKobo = (naira: number | string | null | undefined) => Math.round(Number(naira ?? 0) * 100);
@@ -1090,6 +1202,27 @@ export class FlutterwavePaymentsAdapter implements PaymentsAdapter {
       bankName: data.bank_name,
       expiresAt: theirs < input.expiresAt ? theirs : input.expiresAt,
     };
+  }
+
+  async ussdBanks() {
+    return FLUTTERWAVE_USSD;
+  }
+
+  /**
+   * A USSD charge: the code to dial comes back in the answer's meta, and the payment once the customer has dialled
+   * it. Unverified against Flutterwave's docs (they couldn't be reached).
+   */
+  async startUssdPayment(input: { reference: string; amountKobo: number; email: string; bank: string }) {
+    const answer = await this.callWithMeta<unknown>('POST', '/v3/charges?type=ussd', {
+      tx_ref: input.reference,
+      account_bank: input.bank,
+      amount: toNaira(input.amountKobo),
+      currency: 'NGN',
+      email: input.email,
+    });
+    const code = answer.meta?.authorization?.note;
+    if (!code) throw new FlutterwaveError(502, 'Flutterwave gave no USSD code to dial');
+    return { code };
   }
 
   async verifyPayment(reference: string): Promise<PaymentStatus> {

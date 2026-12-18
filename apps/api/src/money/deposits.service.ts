@@ -53,6 +53,9 @@ function senderMatches(sender: string, firstName: string | null, lastName: strin
  * after the provider confirms. Customers have no account number of their own: the bank would issue one only
  * against a BVN in a checked name, and customers don't check their ID.
  */
+/** The start of every top-up's reference. */
+const DEPOSIT_PREFIX = 'jd-';
+
 @Injectable()
 export class DepositsService {
   private readonly logger = new Logger(DepositsService.name);
@@ -70,11 +73,12 @@ export class DepositsService {
   ) {
     // The fake bank of development settles top-ups by itself; it then tells this service, as a webhook would.
     if (env.payments instanceof FakePaymentsAdapter) {
-      env.payments.onAutoPaid = (reference) => {
+      env.payments.whenAutoPaid((reference) => {
+        if (!reference.startsWith(DEPOSIT_PREFIX)) return;
         this.sync(reference).catch((error: Error) =>
           this.logger.warn(`Auto-pay of ${reference} failed: ${error.message}`),
         );
-      };
+      });
     }
   }
 
@@ -93,7 +97,7 @@ export class DepositsService {
     }
     // The lock covers only the checks and a placeholder row: the provider is asked after, outside the
     // transaction, so slow provider calls never hold a database connection.
-    const reference = `jd-${randomUUID()}`;
+    const reference = `${DEPOSIT_PREFIX}${randomUUID()}`;
     const expiresAt = new Date(Date.now() + settings.timers.depositAccountMinutes * MINUTE_MS);
     // One provider for the whole step: a switch in between must not record another than the one used.
     const payments = this.providers.current('payments');
