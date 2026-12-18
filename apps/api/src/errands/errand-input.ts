@@ -3,10 +3,15 @@ import { z } from 'zod';
 const Kobo = z.number().int().positive().max(100_000_000_000);
 const StorageKey = z.string().min(1).max(300);
 
+/** The most a stop's name (its label) and address take, and the least an address does. */
+export const STOP_LABEL_MAX = 60;
+export const STOP_ADDRESS_MIN = 3;
+export const STOP_ADDRESS_MAX = 300;
+
 const Stop = z.object({
   kind: z.enum(['pickup', 'stop', 'dropoff']),
-  label: z.string().trim().max(60).optional(),
-  address: z.string().trim().min(3).max(300),
+  label: z.string().trim().max(STOP_LABEL_MAX).optional(),
+  address: z.string().trim().min(STOP_ADDRESS_MIN).max(STOP_ADDRESS_MAX),
   lat: z.number().min(-90).max(90),
   lng: z.number().min(-180).max(180),
 });

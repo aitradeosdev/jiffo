@@ -4,6 +4,7 @@ import { goBack } from '@/nav';
 import { useSession } from '@/auth/session';
 import { errorMessage } from '@/api/client';
 import { destinationNote, type DestinationStatus } from '@/agent/destination';
+import { useCurrentLocation } from '@/location';
 import { usePlaceSearch, type Suggestion } from '@/places/use-place-search';
 import { Button, Field, Screen, Text } from '@/ui/kit';
 import { Row } from '@/ui/parts';
@@ -15,9 +16,16 @@ import { Row } from '@/ui/parts';
 export default function DestinationScreen() {
   const { api } = useSession();
   const [status, setStatus] = useState<DestinationStatus | null>(null);
-  const { query, setQuery, results, busy, error, setError, place } = usePlaceSearch();
+  const here = useCurrentLocation();
+  const { query, setQuery, results, busy, error, setError, place } = usePlaceSearch(here.coords);
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+
+  const { peek } = here;
+  useEffect(() => {
+    // Places near the agent first; never asks for location here.
+    void peek();
+  }, [peek]);
 
   const load = useCallback(() => {
     setLoadError(null);

@@ -7568,6 +7568,48 @@
         "x-rate-limit": "paid"
       }
     },
+    "/v1/places/reverse": {
+      "get": {
+        "operationId": "PlacesController.reverse",
+        "tags": [
+          "Places"
+        ],
+        "security": [
+          {
+            "app": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "lat",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^-?\\d{1,3}(\\.\\d{1,15})?$"
+            }
+          },
+          {
+            "name": "lng",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^-?\\d{1,3}(\\.\\d{1,15})?$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done"
+          },
+          "default": {
+            "description": "An error"
+          }
+        },
+        "x-rate-limit": "paid"
+      }
+    },
     "/v1/places/{placeId}": {
       "get": {
         "operationId": "PlacesController.place",

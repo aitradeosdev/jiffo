@@ -103,7 +103,14 @@ export default function Review() {
         urgent: draft.urgent,
         feeKobo: fee,
         ...(draft.scheduledFor ? { scheduledFor: draft.scheduledFor } : {}),
-        stops: stops.map((s) => ({ kind: s.kind, label: s.name, address: s.address, lat: s.lat, lng: s.lng })),
+        // A stop's name is at most 60 characters on the server: a long one from the maps provider is cut to fit.
+        stops: stops.map((s) => ({
+          kind: s.kind,
+          label: s.name.slice(0, 60),
+          address: s.address,
+          lat: s.lat,
+          lng: s.lng,
+        })),
       });
       reset();
       router.dismissAll();

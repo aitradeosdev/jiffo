@@ -437,6 +437,81 @@ describe('Google maps', () => {
       });
     }
   });
+
+  it('finds the address at a spot chosen on the map with the Geocoding API, passing over a bare plus code', async () => {
+    const { impl, calls } = fakeFetch(() =>
+      Response.json({
+        status: 'OK',
+        results: [
+          { types: ['plus_code'], formatted_address: 'CF2X+Q8 Lekki, Nigeria' },
+          {
+            types: ['street_address'],
+            formatted_address: '12 Admiralty Way, Lekki Phase 1, Lekki 106104, Lagos, Nigeria',
+            geometry: { location: { lat: 6.4491, lng: 3.4705 } },
+            place_id: 'ChIJabc',
+          },
+          { types: ['neighborhood', 'political'], formatted_address: 'Lekki Phase 1, Lekki, Lagos, Nigeria' },
+        ],
+      }),
+    );
+    const maps = new GoogleMapsAdapter('key-1', impl);
+    expect(await maps.reverse({ lat: 6.449123, lng: 3.470512 })).toEqual({
+      name: '12 Admiralty Way',
+      address: '12 Admiralty Way, Lekki Phase 1, Lekki 106104, Lagos, Nigeria',
+    });
+    const url = new URL(calls[0]!.url);
+    expect(`${url.origin}${url.pathname}`).toBe('https://maps.googleapis.com/maps/api/geocode/json');
+    expect(url.searchParams.get('latlng')).toBe('6.449123,3.470512');
+    expect(url.searchParams.get('language')).toBe('en');
+    // The Geocoding API takes its key only in the address.
+    expect(url.searchParams.get('key')).toBe('key-1');
+  });
+
+  it('finds no address as null, keeps a house number written apart, and says why it failed without the key', async () => {
+    const spot = { lat: 6.5, lng: 3.37 };
+    let status = 200;
+    let body: unknown = { status: 'ZERO_RESULTS', results: [] };
+    const maps = new GoogleMapsAdapter('key-1', fakeFetch(() => Response.json(body, { status })).impl);
+    expect(await maps.reverse(spot)).toBeNull();
+    // A bare plus code, or nothing nearer than the state: nothing to call the spot by.
+    body = {
+      status: 'OK',
+      results: [
+        { types: ['plus_code'], formatted_address: 'GC2X+Q8 Lagos, Nigeria' },
+        { types: ['administrative_area_level_1', 'political'], formatted_address: 'Lagos, Nigeria' },
+        { types: ['country', 'political'], formatted_address: 'Nigeria' },
+      ],
+    };
+    expect(await maps.reverse(spot)).toBeNull();
+    body = {
+      status: 'OK',
+      results: [{ types: ['premise'], formatted_address: '5, Ajose Adeogun Street, Victoria Island, Lagos, Nigeria' }],
+    };
+    expect(await maps.reverse(spot)).toEqual({
+      name: '5 Ajose Adeogun Street',
+      address: '5, Ajose Adeogun Street, Victoria Island, Lagos, Nigeria',
+    });
+    // Google answers a refused key or a used-up quota with 200 and a status of its own.
+    for (const refused of ['REQUEST_DENIED', 'OVER_QUERY_LIMIT', 'INVALID_REQUEST']) {
+      body = { status: refused, error_message: 'This API key is not authorized to use this service or API.' };
+      const failed = await maps.reverse(spot).catch((e: unknown) => e);
+      expect((failed as Error).message).toBe(
+        `Google answered ${refused}: This API key is not authorized to use this service or API.`,
+      );
+    }
+    status = 500;
+    body = {};
+    await expect(maps.reverse(spot)).rejects.toThrow('Google answered 500: no details');
+    const down = new GoogleMapsAdapter('key-1', (async (url: string | URL) => {
+      throw new Error(`connect failed for ${String(url)}`);
+    }) as typeof fetch);
+    await expect(down.reverse(spot)).rejects.toThrow(/^Google could not be reached$/);
+    const broken = new GoogleMapsAdapter(
+      'key-1',
+      (async () => new Response('<html>', { status: 200 })) as typeof fetch,
+    );
+    await expect(broken.reverse(spot)).rejects.toThrow('Google sent no addresses');
+  });
 });
 
 describe('Mapbox maps', () => {
@@ -691,6 +766,59 @@ describe('Mapbox maps', () => {
     const failed = await down.locate({ query: 'Ikeja', countryCode: 'NG', kind: 'city' }).catch((e: unknown) => e);
     expect(failed).toMatchObject({ status: 503 });
     expect(JSON.stringify(failed)).not.toContain(TOKEN);
+  });
+
+  it('finds the address at a spot chosen on the map from geocoding, the most exact first', async () => {
+    const { impl, calls } = fakeFetch(() =>
+      Response.json({
+        features: [
+          {
+            geometry: { coordinates: [3.4705, 6.4491] },
+            properties: {
+              feature_type: 'address',
+              name: '12 Admiralty Way',
+              place_formatted: 'Lekki Phase 1, Lagos, Nigeria',
+              full_address: '12 Admiralty Way, Lekki Phase 1, Lagos, Nigeria',
+            },
+          },
+          { properties: { feature_type: 'neighborhood', name: 'Lekki Phase 1', place_formatted: 'Lagos, Nigeria' } },
+        ],
+      }),
+    );
+    const maps = new MapboxMapsAdapter(TOKEN, impl);
+    expect(await maps.reverse({ lat: 6.449123, lng: 3.470512 })).toEqual({
+      name: '12 Admiralty Way',
+      address: '12 Admiralty Way, Lekki Phase 1, Lagos, Nigeria',
+    });
+    const url = calls[0]!.url;
+    expect(url.startsWith('https://api.mapbox.com/search/geocode/v6/reverse?')).toBe(true);
+    expect(query(url).get('longitude')).toBe('3.470512');
+    expect(query(url).get('latitude')).toBe('6.449123');
+    // Nothing as wide as a postcode, a state or the country: none of them names a spot.
+    expect(query(url).get('types')).toBe('address,street,neighborhood,locality,place,district');
+    expect(query(url).get('language')).toBe('en');
+    expect(query(url).get('access_token')).toBe(TOKEN);
+  });
+
+  it('names a spot with no full address by its name and where it is, and says why it failed without the token', async () => {
+    const spot = { lat: 6.45, lng: 3.43 };
+    let status = 200;
+    let body: unknown = { features: [] };
+    const maps = new MapboxMapsAdapter(TOKEN, fakeFetch(() => Response.json(body, { status })).impl);
+    expect(await maps.reverse(spot)).toBeNull();
+    body = {
+      features: [{ properties: { feature_type: 'neighborhood', name: 'Ikoyi', place_formatted: 'Lagos, Nigeria' } }],
+    };
+    expect(await maps.reverse(spot)).toEqual({ name: 'Ikoyi', address: 'Ikoyi, Lagos, Nigeria' });
+    status = 401;
+    body = { message: 'Not Authorized - Invalid Token' };
+    await expect(maps.reverse(spot)).rejects.toThrow(/^Mapbox answered 401: Not Authorized - Invalid Token$/);
+    const down = new MapboxMapsAdapter(TOKEN, (async (url: string | URL) => {
+      throw new Error(`connect failed for ${String(url)}`);
+    }) as typeof fetch);
+    await expect(down.reverse(spot)).rejects.toThrow(/^Mapbox could not be reached$/);
+    const broken = new MapboxMapsAdapter(TOKEN, (async () => new Response('<html>', { status: 200 })) as typeof fetch);
+    await expect(broken.reverse(spot)).rejects.toThrow(/^Mapbox sent no addresses$/);
   });
 });
 

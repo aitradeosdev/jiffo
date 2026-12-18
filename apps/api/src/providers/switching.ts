@@ -89,6 +89,9 @@ export class SwitchingMaps implements MapsAdapter {
   locate(...a: Parameters<MapsAdapter['locate']>) {
     return this.providers.current('maps').locate(...a);
   }
+  reverse(...a: Parameters<MapsAdapter['reverse']>) {
+    return this.providers.current('maps').reverse(...a);
+  }
   route(...a: Parameters<MapsAdapter['route']>) {
     return this.providers.current('maps').route(...a);
   }

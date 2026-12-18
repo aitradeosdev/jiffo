@@ -41,3 +41,10 @@ export const stackScreens = (os: Platform): NativeStackNavigationOptions => ({
 /** A screen opened over the others: it slides up from the bottom (iOS presents its own sheet). */
 export const modalScreen = (os: Platform): NativeStackNavigationOptions =>
   os === 'android' ? { presentation: 'modal', animation: 'slide_from_bottom' } : { presentation: 'modal' };
+
+/**
+ * A map opened over the others, to choose a spot on: the whole screen on iOS, whose own sheet would follow the
+ * map's drags down and close; on Android, a modal as any other.
+ */
+export const mapScreen = (os: Platform): NativeStackNavigationOptions =>
+  os === 'ios' ? { presentation: 'fullScreenModal' } : modalScreen(os);
