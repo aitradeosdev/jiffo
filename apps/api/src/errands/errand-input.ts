@@ -87,7 +87,8 @@ export const PayWithBody = z.discriminatedUnion('method', [
 
 /**
  * Pays for an errand waiting for payment: by card (the card named, or the one it has, or the customer's default),
- * or from the bank. Without a method, the way the errand was sent to be paid.
+ * or from the bank. Without a method, a card named means by card and a bank by USSD; with neither, the way the
+ * errand was sent to be paid.
  */
 export const PayErrandBody = z
   .object({
@@ -96,13 +97,16 @@ export const PayErrandBody = z
     bank: UssdBank.optional(),
   })
   .superRefine((b, ctx) => {
+    if (b.cardId && b.bank) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['bank'], message: 'Pay by card or from a bank, not both' });
+    }
     if (b.cardId && b.method && b.method !== 'card') {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['cardId'], message: 'A card is only for paying by card' });
     }
     if (b.method === 'ussd' && !b.bank) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['bank'], message: 'Choose the bank you are paying from' });
     }
-    if (b.bank && b.method !== 'ussd') {
+    if (b.bank && b.method && b.method !== 'ussd') {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['bank'], message: 'A bank is only for paying by USSD' });
     }
   });

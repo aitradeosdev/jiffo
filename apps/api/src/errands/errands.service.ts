@@ -319,9 +319,41 @@ export class ErrandsService implements OnModuleInit {
     ]);
     const locked = new Set(locks.map((l) => l.errandId));
     const cardsBy = new Map(cards.map((c) => [c.id, cardView(c)]));
-    // The newest for each errand.
+    // A tip asked of the bank is no longer wanted once the agent was tipped, however that was paid.
+    const tipAsked = [...new Set(waiting.filter((p) => p.purpose === 'tip').map((p) => p.errandId!))];
+    const tipped = new Set(
+      tipAsked.length
+        ? (
+            await this.db
+              .select({ key: journalEntries.key })
+              .from(journalEntries)
+              .where(
+                inArray(
+                  journalEntries.key,
+                  tipAsked.map((id) => `errand:${id}:tip`),
+                ),
+              )
+          ).map((j) => j.key.split(':')[1])
+        : [],
+    );
+    const rowsBy = new Map(rows.map((r) => [r.id, r]));
+    /**
+     * Still what the errand waits for, so still shown: the errand's own payment while it waits for one, a change's
+     * while the errand is as it was asked for, a tip's until the agent is tipped. Paid all the same, the money is kept
+     * with the errand and goes back at the end.
+     */
+    const wanted = (p: (typeof waiting)[number]) => {
+      const r = rowsBy.get(p.errandId!);
+      if (!r) return false;
+      if (p.intent) return p.intent.version === r.version;
+      if (p.purpose === 'tip') return r.status === 'completed' && !tipped.has(r.id);
+      return r.status === 'awaiting_payment';
+    };
+    // The newest still wanted, for each errand.
     const bankBy = new Map<string, BankPaymentView>();
-    for (const p of waiting) if (p.errandId && !bankBy.has(p.errandId)) bankBy.set(p.errandId, bankPaymentView(p));
+    for (const p of waiting) {
+      if (p.errandId && !bankBy.has(p.errandId) && wanted(p)) bankBy.set(p.errandId, bankPaymentView(p));
+    }
     const stopsBy = new Map<string, StopRow[]>();
     for (const s of stops) stopsBy.set(s.errandId, [...(stopsBy.get(s.errandId) ?? []), s]);
     return rows.map((r) =>
@@ -1403,8 +1435,18 @@ export class ErrandsService implements OnModuleInit {
     if (errand.status !== 'awaiting_payment') {
       throw conflict('not_awaiting_payment', "This errand isn't waiting for a payment");
     }
+    // A card or a bank named says how; with neither, the way the errand was sent to be paid.
     const method =
-      choice.method ?? (errand.payWith === 'ussd' ? 'ussd' : errand.payWith === 'card' ? 'card' : 'transfer');
+      choice.method ??
+      (choice.cardId
+        ? 'card'
+        : choice.bank
+          ? 'ussd'
+          : errand.payWith === 'ussd'
+            ? 'ussd'
+            : errand.payWith === 'card'
+              ? 'card'
+              : 'transfer');
     const card = method === 'card' ? await this.cards.payable(auth, choice.cardId ?? errand.cardId ?? undefined) : null;
     if (card && errand.payWith === 'card' && card.id !== errand.cardId) {
       await this.db.update(errands).set({ cardId: card.id, updatedAt: new Date() }).where(eq(errands.id, errand.id));

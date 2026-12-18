@@ -207,10 +207,12 @@ describe('errands paid by bank transfer or USSD', () => {
     );
 
     expect((await pay(customer, errand.id, { method: 'ussd' }).expect(400)).body.error.code).toBe('invalid_request');
+    expect((await pay(customer, errand.id, {}).expect(422)).body.error.code).toBe('ussd_bank_needed');
     expect((await pay(customer, errand.id, { method: 'ussd', bank: '000' }).expect(422)).body.error.code).toBe(
       'ussd_bank_not_supported',
     );
-    const zenith = (await pay(customer, errand.id, { method: 'ussd', bank: '966' }).expect(200)).body.payment;
+    // Paid the way it was sent, the bank alone is enough.
+    const zenith = (await pay(customer, errand.id, { bank: '966' }).expect(200)).body.payment;
     expect(zenith).toMatchObject({
       method: 'ussd',
       amountKobo: HELD,
@@ -242,11 +244,24 @@ describe('errands paid by bank transfer or USSD', () => {
   it('can be paid with a saved card instead', async () => {
     const { customer, errand } = await sent();
     const card = await savedCard(t, customer);
+    // An account was given first; the customer then pays by card after all.
+    const asked = (await pay(customer, errand.id, { method: 'transfer' }).expect(200)).body.payment;
+    expect((await pay(customer, errand.id, { cardId: card.id, bank: '737' }).expect(400)).body.error.code).toBe(
+      'invalid_request',
+    );
     const charge = vi.spyOn(t.payments, 'chargeCard');
-    const paid = (await pay(customer, errand.id, { method: 'card', cardId: card.id }).expect(200)).body;
+    // A card named is a card payment, whatever the errand was sent with.
+    const paid = (await pay(customer, errand.id, { cardId: card.id }).expect(200)).body;
     expect(paid).toMatchObject({ status: 'requested', payWith: 'transfer', payment: null });
     expect(charge).toHaveBeenCalledWith(expect.objectContaining({ amountKobo: HELD }));
     expect(await paidFor(errand.id)).toBe(HELD);
+    // The account it no longer needs isn't shown as something to pay.
+    expect((await look(customer, errand.id)).payment).toBeNull();
+    // Sent to it all the same, the money is kept with the errand, and given back at the end.
+    await bankPays(asked.reference);
+    expect(await paidFor(errand.id)).toBe(2 * HELD);
+    await change(customer, errand.id, 'cancel', { data: { reason: 'Paid twice' } });
+    expect((await refundsFor(errand.id)).map((r) => r.amountKobo)).toEqual([HELD, HELD]);
     expect(await trialBalance()).toBe(0);
   });
 
@@ -386,9 +401,11 @@ describe('errands paid by bank transfer or USSD', () => {
       pay: { method: 'transfer' },
       status: 409,
     });
-    // An agent takes it at the old fee before the money comes.
+    expect((await look(customer, errand.id)).payment).toMatchObject({ for: 'raise_fee' });
+    // An agent takes it at the old fee before the money comes: there is nothing to pay it for now.
     const agent = await signIn(t, 'agent');
     await act(t, agent, errand.id, 'accept');
+    expect((await look(customer, errand.id)).payment).toBeNull();
     await bankPays(waiting.error.payment.reference);
     expect(await errandRow(errand.id)).toMatchObject({ status: 'accepted', feeKobo: FEE });
     expect(await paidFor(errand.id)).toBe(330_000 - HELD);
@@ -437,12 +454,17 @@ describe('errands paid by bank transfer or USSD', () => {
     await handOver(other.customer, other.agent, other.errand.id);
     const toldOther = await pushes(other.agent);
     const card = await savedCard(t, other.customer);
-    await request(t.http)
-      .post(`/v1/errands/${other.errand.id}/tip`)
-      .set(other.customer.headers)
-      .send({ amountKobo: 30_000, pay: { method: 'card', cardId: card.id } })
-      .expect(201);
+    const tipOther = (body: Record<string, unknown>) =>
+      request(t.http).post(`/v1/errands/${other.errand.id}/tip`).set(other.customer.headers).send(body);
+    // A transfer asked for first, then the customer tips by card instead.
+    const byTransfer = (await tipOther({ amountKobo: 40_000, pay: { method: 'transfer' } }).expect(409)).body.error;
+    expect((await look(other.customer, other.errand.id)).payment).toMatchObject({ purpose: 'tip' });
+    await tipOther({ amountKobo: 30_000, pay: { method: 'card', cardId: card.id } }).expect(201);
     expect(toldOther().filter((title) => title === 'You got a tip')).toHaveLength(1);
+    expect((await look(other.customer, other.errand.id)).payment).toBeNull();
+    // Sent all the same, it is given back: the agent was tipped once.
+    await bankPays(byTransfer.payment.reference);
+    expect(await refundsFor(other.errand.id)).toEqual([expect.objectContaining({ amountKobo: 40_000 })]);
     expect(await trialBalance()).toBe(0);
   });
 
