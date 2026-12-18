@@ -44,7 +44,7 @@ const STATUS: Record<string, { label: string; tone: 'neutral' | 'brand' | 'dange
 };
 
 /**
- * Changes that wait for a second admin (docs/security-plan.md, D4): wallet adjustments, big dispute
+ * Changes that wait for a second admin (docs/security-plan.md, D4): balance adjustments, big dispute
  * splits, settings, team changes, suspending busy agents and provider changes. Nobody approves their own.
  */
 export default async function ApprovalsPage({
@@ -64,9 +64,9 @@ export default async function ApprovalsPage({
   return (
     <div className="space-y-6">
       <p className="text-sm text-ink-3">
-        Wallet adjustments, big dispute splits, settings, team changes, suspending busy agents and provider changes each
-        need a second admin whose role allows them. Nobody can approve their own. When no one else could approve a
-        change, it goes ahead at once and is marked so.
+        Agent balance adjustments, big dispute splits, settings, team changes, suspending busy agents and provider
+        changes each need a second admin whose role allows them. Nobody can approve their own. When no one else could
+        approve a change, it goes ahead at once and is marked so.
       </p>
       <div className="flex gap-2">
         <Link

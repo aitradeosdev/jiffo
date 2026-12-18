@@ -5,10 +5,11 @@ import {
   agentApplications,
   alerts,
   countries,
-  deposits,
   devices,
   errands,
   journalEntries,
+  paymentCards,
+  payments,
   payoutAccounts,
   payouts,
   reconciliationRuns,
@@ -36,16 +37,22 @@ const REVENUE_SOURCES: Record<string, string> = {
   adjustment: 'Adjustments',
 };
 const PROVIDER_CHARGES: Record<string, string> = {
+  card_payment: 'Card payment fees',
+  bank_payment: 'Transfer and USSD fees',
+  card_check: 'Card checks',
+  payout_sent: 'Transfer fees',
+  // From when customers had a wallet, and account numbers of their own.
   deposit: 'Top-up fees',
-  // From when customers had account numbers of their own.
   fixed_deposit: 'Top-up fees, own account numbers',
   fixed_account: 'Own account numbers issued',
-  payout_sent: 'Transfer fees',
 };
+
+/** The balances finance can adjust: an agent's. Customers keep no money with Jiffo. */
+export const ADJUSTABLE_ACCOUNTS = ['agent_available'] as const;
 
 export interface AdjustmentInput {
   personId: string;
-  account: 'customer_wallet' | 'agent_available';
+  account: (typeof ADJUSTABLE_ACCOUNTS)[number];
   direction: 'credit' | 'debit';
   amountKobo: number;
   note: string;
@@ -54,12 +61,20 @@ export interface AdjustmentInput {
   requestId: string;
 }
 
-/** Money as finance sees it: what Jiffo holds and earns, top-ups, withdrawals, the nightly check, adjustments. */
+/** Money as finance sees it: what Jiffo holds and earns, payments, withdrawals, the nightly check, adjustments. */
 /** Alerts the Safety queue owns, not finance (E9). */
 const SAFETY_ALERTS: ReadonlySet<string> = new Set(['emergency']);
 /** Alerts about staff are owners', on the Audit log page (D8): the person one is about may be in finance. */
 const STAFF_ALERTS: ReadonlySet<string> = new Set(STAFF_ALERT_KINDS);
 const NOT_FINANCE = [...SAFETY_ALERTS, ...STAFF_ALERTS];
+
+/**
+ * What was given back of a payment, or is on its way back: all but refunds that failed. Written with the table's
+ * name: inside a select list Drizzle leaves columns unqualified, and a bare "id" would be the refund's own.
+ */
+export const refundedKobo = () =>
+  sql<number>`(select coalesce(sum(r.amount_kobo), 0)::bigint from refunds r
+    where r.payment_id = "payments"."id" and r.status <> 'failed')`;
 
 @Injectable()
 export class MoneyAdminService {
@@ -78,7 +93,7 @@ export class MoneyAdminService {
     // The same window for the totals and the chart: whole local days, today included.
     const since = sql`(date_trunc('day', now() at time zone ${tz}) - make_interval(days => ${days - 1})) at time zone ${tz}`;
     const rows = async (query: SQL) => (await this.db.execute(query)).rows;
-    const [held, platform, revenue, charges, topUps, withdrawals, daily] = await Promise.all([
+    const [held, platform, revenue, charges, paid, withdrawals, daily] = await Promise.all([
       rows(sql`select type, coalesce(sum(balance), 0)::bigint as kobo from ledger_accounts
         where country_code = ${country} and owner_id is not null group by type`),
       // Platform accounts aren't kept as a running balance; they are the sum of their postings, read
@@ -94,10 +109,12 @@ export class MoneyAdminService {
         join ledger_accounts a on a.id = p.account_id join journal_entries j on j.id = p.journal_id
         where a.country_code = ${country} and a.type = 'provider_fees' and p.created_at >= ${since}
         group by j.kind order by 2 desc`),
+      // What customers paid for errands and tips: a card check is given back, so it isn't counted.
       rows(sql`select count(*)::int as n, coalesce(sum(paid_kobo), 0)::bigint as kobo,
           coalesce(sum(fees_kobo), 0)::bigint as fees,
           count(*) filter (where sender_mismatch)::int as mismatched
-        from deposits where country_code = ${country} and status = 'succeeded' and completed_at >= ${since}`),
+        from payments where country_code = ${country} and status = 'succeeded' and purpose <> 'card_check'
+          and completed_at >= ${since}`),
       rows(sql`select count(*) filter (where status = 'succeeded')::int as n,
           coalesce(sum(send_kobo) filter (where status = 'succeeded'), 0)::bigint as kobo,
           count(*) filter (where status = 'failed')::int as failed,
@@ -120,13 +137,12 @@ export class MoneyAdminService {
     const n = (v: unknown) => Number(v ?? 0);
     const byType = (list: Record<string, unknown>[], type: string) => n(list.find((r) => r.type === type)?.kobo);
     const w = withdrawals[0] ?? {};
-    const t = topUps[0] ?? {};
+    const p = paid[0] ?? {};
     const revenueKobo = revenue.reduce((acc, r) => acc + n(r.kobo), 0);
     const chargesKobo = charges.reduce((acc, r) => acc + n(r.kobo), 0);
     return {
       days,
       held: {
-        customerWalletsKobo: byType(held, 'customer_wallet'),
         agentAvailableKobo: byType(held, 'agent_available'),
         agentHeldKobo: byType(held, 'agent_held'),
         escrowKobo: byType(held, 'fee_escrow') + byType(held, 'item_escrow'),
@@ -152,7 +168,7 @@ export class MoneyAdminService {
         label: PROVIDER_CHARGES[String(r.kind)] ?? String(r.kind),
         kobo: n(r.kobo),
       })),
-      topUps: { count: n(t.n), kobo: n(t.kobo), feesKobo: n(t.fees), senderMismatch: n(t.mismatched) },
+      payments: { count: n(p.n), kobo: n(p.kobo), feesKobo: n(p.fees), senderMismatch: n(p.mismatched) },
       withdrawals: { count: n(w.n), kobo: n(w.kobo), failed: n(w.failed), pending: n(w.pending) },
       daily: daily.map((r) => ({
         day: String(r.day),
@@ -163,10 +179,13 @@ export class MoneyAdminService {
     };
   }
 
-  /** Top-ups, newest first. */
-  async deposits(query: {
+  /**
+   * Payments customers made, newest first: for errands and tips, by card or from their bank, and the small charges
+   * that check a card as it is saved. With what was given back of each, and who sent a bank payment.
+   */
+  async payments(query: {
     country: string;
-    filter: 'all' | 'pending' | 'expired' | 'failed' | 'mismatch';
+    filter: 'all' | 'pending' | 'failed' | 'mismatch';
     q?: string;
     before?: string;
     limit: number;
@@ -174,53 +193,53 @@ export class MoneyAdminService {
     const cursor = parseCursor(query.before);
     const rows = await this.db
       .select({
-        id: deposits.id,
-        cursorAt: exactTime(deposits.createdAt),
-        createdAt: deposits.createdAt,
-        completedAt: deposits.completedAt,
-        status: deposits.status,
-        method: deposits.method,
-        expiresAt: deposits.expiresAt,
-        reference: deposits.reference,
-        amountKobo: deposits.amountKobo,
-        paidKobo: deposits.paidKobo,
-        feesKobo: deposits.feesKobo,
-        senderName: deposits.senderName,
-        senderBank: deposits.senderBank,
-        senderMismatch: deposits.senderMismatch,
+        id: payments.id,
+        cursorAt: exactTime(payments.createdAt),
+        createdAt: payments.createdAt,
+        completedAt: payments.completedAt,
+        status: payments.status,
+        method: payments.method,
+        purpose: payments.purpose,
+        reference: payments.reference,
+        errandId: payments.errandId,
+        amountKobo: payments.amountKobo,
+        paidKobo: payments.paidKobo,
+        feesKobo: payments.feesKobo,
+        refundedKobo: refundedKobo(),
+        failureReason: payments.failureReason,
+        senderName: payments.senderName,
+        senderBank: payments.senderBank,
+        senderMismatch: payments.senderMismatch,
+        cardBrand: paymentCards.brand,
+        cardLast4: paymentCards.last4,
         person: { id: users.id, firstName: users.firstName, lastName: users.lastName, phone: users.phone },
       })
-      .from(deposits)
-      .innerJoin(users, eq(users.id, deposits.userId))
+      .from(payments)
+      .innerJoin(users, eq(users.id, payments.userId))
+      .leftJoin(paymentCards, eq(paymentCards.id, payments.cardId))
       .where(
         and(
-          eq(deposits.countryCode, query.country),
-          // Waiting means still open: a top-up nobody paid into stays 'pending' after its account number expires.
-          query.filter === 'pending'
-            ? and(eq(deposits.status, 'pending'), sql`${deposits.expiresAt} > now()`)
-            : undefined,
-          query.filter === 'expired'
-            ? and(eq(deposits.status, 'pending'), sql`${deposits.expiresAt} <= now()`)
-            : undefined,
-          query.filter === 'failed' ? eq(deposits.status, 'failed') : undefined,
-          query.filter === 'mismatch' ? eq(deposits.senderMismatch, true) : undefined,
-          query.q ? this.personOrReference(query.q, deposits.reference) : undefined,
+          eq(payments.countryCode, query.country),
+          query.filter === 'pending' ? eq(payments.status, 'pending') : undefined,
+          query.filter === 'failed' ? eq(payments.status, 'failed') : undefined,
+          query.filter === 'mismatch' ? eq(payments.senderMismatch, true) : undefined,
+          query.q ? this.personOrReference(query.q, payments.reference) : undefined,
           cursor
-            ? sql`(${deposits.createdAt}, ${deposits.id}) < (${cursor.at}::timestamptz, ${cursor.id}::uuid)`
+            ? sql`(${payments.createdAt}, ${payments.id}) < (${cursor.at}::timestamptz, ${cursor.id}::uuid)`
             : undefined,
         ),
       )
-      .orderBy(desc(deposits.createdAt), desc(deposits.id))
+      .orderBy(desc(payments.createdAt), desc(payments.id))
       .limit(query.limit + 1);
-    const now = Date.now();
-    const page = this.page(rows, query.limit, 'deposits');
-    return {
-      ...page,
-      deposits: page.deposits.map(({ expiresAt, ...d }) => ({
-        ...d,
-        status: d.status === 'pending' && expiresAt && expiresAt.getTime() <= now ? ('expired' as const) : d.status,
+    return this.page(
+      rows.map(({ cardBrand, cardLast4, refundedKobo, ...r }) => ({
+        ...r,
+        refundedKobo: Number(refundedKobo),
+        card: cardLast4 ? { brand: cardBrand, last4: cardLast4 } : null,
       })),
-    };
+      query.limit,
+      'payments',
+    );
   }
 
   /** Withdrawals, newest first, with the bank they went to (last four digits only). */
@@ -276,7 +295,7 @@ export class MoneyAdminService {
     );
   }
 
-  private personOrReference(text: string, reference: typeof deposits.reference | typeof payouts.reference) {
+  private personOrReference(text: string, reference: typeof payments.reference | typeof payouts.reference) {
     const like = containing(text);
     const phone = phoneDigits(text);
     return or(
@@ -477,18 +496,12 @@ export class MoneyAdminService {
     const query = tx.select().from(users).where(eq(users.id, input.personId));
     const [person] = lock ? await query.for('update') : await query;
     if (!person) throw notFound('person_not_found', 'Person not found');
-    const app = input.account === 'customer_wallet' ? 'customer' : 'agent';
-    const [usesApp] = await tx
+    const [isAgent] = await tx
       .select({ id: devices.id })
       .from(devices)
-      .where(and(eq(devices.userId, person.id), eq(devices.app, app)))
+      .where(and(eq(devices.userId, person.id), eq(devices.app, 'agent')))
       .limit(1);
-    if (!usesApp) {
-      throw unprocessable(
-        'wrong_account',
-        `This person has no ${app === 'customer' ? 'customer wallet' : 'agent balance'}`,
-      );
-    }
+    if (!isAgent) throw unprocessable('wrong_account', 'This person has no agent balance');
     if (input.errandId) {
       const [errand] = await tx
         .select({ id: errands.id })

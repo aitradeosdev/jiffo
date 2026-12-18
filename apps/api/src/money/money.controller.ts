@@ -42,13 +42,15 @@ export class MoneyController {
     private readonly push: PushService,
   ) {}
 
-  /** Customer app: the balance. Agent app: available and held earnings, and when held money frees up. */
+  /** Available and held earnings, and when held money frees up. Customers keep no money with Jiffo. */
   @Get('wallet')
+  @Apps('agent')
   summary(@CurrentAuth() auth: AuthContext) {
     return this.wallet.summary(auth);
   }
 
   @Get('wallet/transactions')
+  @Apps('agent')
   history(@CurrentAuth() auth: AuthContext, @Query(new ZodBody(Page)) q: z.infer<typeof Page>) {
     return this.wallet.history(auth, q.before, q.limit);
   }

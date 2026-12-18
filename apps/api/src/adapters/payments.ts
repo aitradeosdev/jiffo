@@ -92,8 +92,8 @@ export interface Bank {
 }
 
 /**
- * Bank-transfer deposits, payouts and account-name checks. Paystack in Nigeria; another country's
- * provider is another implementation. The ledger is never in here: it is part of the core.
+ * Customers' payments by card, transfer and USSD, refunds, payouts and account-name checks. Paystack in Nigeria;
+ * another country's provider is another implementation. The ledger is never in here: it is part of the core.
  */
 export interface PaymentsAdapter {
   readonly name: string;
@@ -247,7 +247,7 @@ function classify(body: { event?: string; data?: Record<string, unknown> }, rawB
   const eventKey = eventKeyOf(body.event, data.id ?? reference, rawBody);
   const raw = body as Record<string, unknown>;
   // Any charge, including one into a customer's own account number from when those were given: a reference no
-  // top-up here has is kept for a person once the provider confirms it was paid (WebhooksController).
+  // payment here has is kept for a person once the provider confirms it was paid (WebhooksController).
   if (body.event === 'charge.success' && reference) return { kind: 'charge', eventKey, reference, raw };
   if (body.event?.startsWith('transfer.') && reference) return { kind: 'transfer', eventKey, reference, raw };
   if (body.event?.startsWith('refund.')) {
@@ -368,7 +368,7 @@ interface PaystackEnvelope<T> {
   meta?: { next?: string | null };
 }
 
-/** Paystack: Pay with Transfer for deposits, Transfers for payouts, Resolve Account for name checks. */
+/** Paystack: charges and Pay with Transfer for payments, Transfers for payouts, Resolve Account for name checks. */
 export class PaystackPaymentsAdapter implements PaymentsAdapter {
   readonly name = 'paystack';
 
@@ -1148,7 +1148,7 @@ const flutterwaveRefund = (status: string): RefundStatus =>
 const FLW_ACCOUNT_MINUTES = 60;
 
 /**
- * Flutterwave (v3). Top-ups are one-time bank-transfer account numbers; payouts are transfers straight to
+ * Flutterwave (v3). Bank payments are one-time account numbers and USSD codes; payouts are transfers straight to
  * the agent's bank details. Webhooks carry the secret hash set in the Flutterwave dashboard, and every one is
  * checked again with the API before money moves. Endpoints follow Flutterwave's official Node SDK and its
  * v3 API reference.

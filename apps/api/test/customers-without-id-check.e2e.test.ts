@@ -63,6 +63,11 @@ describe('customers without an ID check', () => {
   it('get no account number of their own: a transfer into one given before is kept for a person', async () => {
     const customer = await signIn(t, 'customer');
     await request(t.http).get('/v1/wallet/top-up').set(customer.headers).expect(404);
+    // Nor a wallet: the balance and its history are the agent app's.
+    for (const path of ['/v1/wallet', '/v1/wallet/transactions']) {
+      const res = await request(t.http).get(path).set(customer.headers).expect(403);
+      expect(res.body.error.code).toBe('wrong_app');
+    }
     await request(t.http)
       .post('/v1/wallet/fixed-account')
       .set(customer.headers)

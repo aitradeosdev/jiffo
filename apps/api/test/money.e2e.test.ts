@@ -409,7 +409,10 @@ describe('money', () => {
         .post('/v1/wallet/withdrawals')
         .send({ requestId: randomUUID(), amountKobo: 1_000_000, speed: 'instant' })
         .expect(409);
-      expect(tooMuch.body.error.code).toBe('insufficient_funds');
+      expect(tooMuch.body.error).toMatchObject({
+        code: 'insufficient_funds',
+        message: "There isn't enough money in your balance for that.",
+      });
       const tiny = await signed(t, earner)
         .post('/v1/wallet/withdrawals')
         .send({ requestId: randomUUID(), amountKobo: 5_000, speed: 'scheduled' })
@@ -455,6 +458,29 @@ describe('money', () => {
       await deliverWebhook(t, t.payments.settleTransfer(row!.reference, 'success')).expect(200);
       expect(await run()).toBe(first);
       expect(await trialBalance()).toBe(0);
+    });
+
+    it('counts the payments not yet known to be paid or not, which may explain a gap', async () => {
+      const check = async () => {
+        const runs = (await t.jobs.run('reconcile.daily')) as Array<{ countryCode: string; pendingPayments: number }>;
+        await clearReconciliationPauses(t);
+        return runs.find((r) => r.countryCode === 'NG')!;
+      };
+      const before = (await check()).pendingPayments;
+      // A customer given an account number for their errand, who hasn't sent the money yet.
+      const payer = await signIn(t, 'customer');
+      const errand = await createErrand(t, payer, { payWith: 'transfer' });
+      const asked = await request(t.http)
+        .post(`/v1/errands/${errand.id}/pay`)
+        .set(payer.headers)
+        .send({ method: 'transfer' })
+        .expect(200);
+      const waiting = await check();
+      expect(waiting.pendingPayments).toBe(before + 1);
+      expect(waiting).not.toHaveProperty('pendingDeposits');
+      // Paid: nothing waits any more.
+      await deliverWebhook(t, t.payments.pay(asked.body.payment.reference)).expect(200);
+      expect((await check()).pendingPayments).toBe(before);
     });
   });
 });

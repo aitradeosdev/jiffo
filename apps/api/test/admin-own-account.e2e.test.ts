@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { adminApprovals, adminAudit, admins, agentApplications, users } from '../src/db/schema';
+import { adminApprovals, adminAudit, admins, users } from '../src/db/schema';
 import {
   act,
   adminAs,
@@ -34,10 +34,8 @@ describe('staff and their own app accounts', () => {
   };
 
   it("refuses any change to a teammate's own account, and changes nothing", async () => {
-    const me = await signIn(t, 'customer');
-    // They applied to be an agent too, so there are details of theirs to reveal: a customer alone has none.
-    await t.db.insert(agentApplications).values({ userId: me.userId, countryCode: 'NG', status: 'review' });
-    await savedCard(t, me);
+    // An agent: they have a balance to adjust and an application with details to reveal.
+    const me = await signIn(t, 'agent');
     const before = await balanceOf(t, me);
     const finance = await adminAs(t, 'finance', { phone: me.phone });
     const safety = await adminAs(t, 'safety', { phone: me.phone });
@@ -46,7 +44,7 @@ describe('staff and their own app accounts', () => {
     refused(
       await request(t.http).post('/v1/admin/money/adjustments').set(finance.headers).send({
         personId: me.userId,
-        account: 'customer_wallet',
+        account: 'agent_available',
         direction: 'credit',
         amountKobo: 1_000_000,
         note: 'Goodwill for a late delivery',
@@ -75,12 +73,12 @@ describe('staff and their own app accounts', () => {
   });
 
   it('refuses approving a request about their own account', async () => {
-    const me = await signIn(t, 'customer');
+    const me = await signIn(t, 'agent');
     const asker = await adminAs(t, 'finance');
     const approver = await adminAs(t, 'finance', { phone: me.phone });
     const asked = await request(t.http).post('/v1/admin/money/adjustments').set(asker.headers).send({
       personId: me.userId,
-      account: 'customer_wallet',
+      account: 'agent_available',
       direction: 'credit',
       amountKobo: 500_000,
       note: 'Refund for a cancelled errand',
@@ -95,16 +93,16 @@ describe('staff and their own app accounts', () => {
     );
     const [approval] = await t.db.select().from(adminApprovals).where(eq(adminApprovals.id, asked.body.approval.id));
     expect(approval!.status).toBe('pending');
-    expect((await balanceOf(t, me)).balanceKobo).toBe(0);
+    expect((await balanceOf(t, me)).availableKobo).toBe(0);
   });
 
   it("won't run a request whose asker has since lost their number, and leaves it to be rejected", async () => {
-    const person = await signIn(t, 'customer');
+    const person = await signIn(t, 'agent');
     const asker = await adminAs(t, 'finance');
     const approver = await adminAs(t, 'finance');
     const asked = await request(t.http).post('/v1/admin/money/adjustments').set(asker.headers).send({
       personId: person.userId,
-      account: 'customer_wallet',
+      account: 'agent_available',
       direction: 'credit',
       amountKobo: 100_000,
       note: 'Goodwill for a late delivery',

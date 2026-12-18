@@ -84,7 +84,7 @@ export class ProvidersService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * A provider's adapter by name, for something started with it (a top-up, a transfer, an identity check)
+   * A provider's adapter by name, for something started with it (a payment, a transfer, an identity check)
    * even after admin switched to another. Null when that provider isn't set up any more.
    */
   named<C extends ProviderCategory>(category: C, name: string): Adapters[C] | null {

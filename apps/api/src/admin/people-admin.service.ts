@@ -21,6 +21,8 @@ import {
   errands,
   journalEntries,
   ledgerAccounts,
+  paymentCards,
+  payments,
   postings,
   sessions,
   users,
@@ -39,6 +41,7 @@ import { RankingService } from '../matching/ranking.service';
 import { MatchingStatsService } from './matching-stats.service';
 import type { AdminContext } from './admin.types';
 import { StaffOversightService } from './staff-oversight.service';
+import { refundedKobo } from './money-admin.service';
 
 export const PEOPLE_ROLES = ['customer', 'agent'] as const;
 export type PeopleRole = (typeof PEOPLE_ROLES)[number];
@@ -121,9 +124,11 @@ export class PeopleAdminService {
               and not ${flaggedErrand(sql`e.id`)})`,
         rating: sql<number | null>`(select round(avg(r.stars)::numeric, 1)::float from errand_ratings r
           where r.ratee_id = "users"."id" and r.rater_role = ${agent ? 'customer' : 'agent'})`,
-        balanceKobo: sql<number>`coalesce((select sum(a.balance)::bigint from ledger_accounts a
-          where a.owner_id = "users"."id"
-          and a.type in ${agent ? sql`('agent_available', 'agent_held')` : sql`('customer_wallet')`}), 0)`,
+        // Only agents keep money with Jiffo: customers pay by card or from their bank as they go.
+        balanceKobo: agent
+          ? sql<number | null>`coalesce((select sum(a.balance)::bigint from ledger_accounts a
+              where a.owner_id = "users"."id" and a.type in ('agent_available', 'agent_held')), 0)`
+          : sql<number | null>`null`,
       })
       .from(users)
       .leftJoin(agentProfiles, eq(agentProfiles.userId, users.id))
@@ -143,7 +148,7 @@ export class PeopleAdminService {
     return {
       people: page.map(({ cursorAt: _, tier, ...r }) => ({
         ...r,
-        balanceKobo: Number(r.balanceKobo),
+        balanceKobo: r.balanceKobo === null ? null : Number(r.balanceKobo),
         ...(agent ? { tier: tier ?? 'bronze' } : {}),
       })),
       next: rows.length > query.limit && last ? cursorOf(last) : null,
@@ -162,7 +167,7 @@ export class PeopleAdminService {
     );
   }
 
-  /** One person in full: both sides of their activity, their money, devices and payout account. */
+  /** One person in full: both sides of their activity, their money and payments, devices and payout account. */
   async detail(id: string) {
     const [user] = await this.db.select().from(users).where(eq(users.id, id));
     if (!user) throw notFound('person_not_found', 'Person not found');
@@ -177,6 +182,7 @@ export class PeopleAdminService {
       balances,
       recent,
       money,
+      paid,
       payout,
       live,
       tiers,
@@ -271,6 +277,33 @@ export class PeopleAdminService {
         .where(eq(ledgerAccounts.ownerId, id))
         .orderBy(desc(postings.id))
         .limit(20),
+      // What they paid, newest first: for errands and tips, and the small checks on cards they saved.
+      this.db
+        .select({
+          id: payments.id,
+          createdAt: payments.createdAt,
+          completedAt: payments.completedAt,
+          status: payments.status,
+          method: payments.method,
+          purpose: payments.purpose,
+          reference: payments.reference,
+          errandId: payments.errandId,
+          amountKobo: payments.amountKobo,
+          paidKobo: payments.paidKobo,
+          feesKobo: payments.feesKobo,
+          refundedKobo: refundedKobo(),
+          failureReason: payments.failureReason,
+          senderName: payments.senderName,
+          senderMismatch: payments.senderMismatch,
+          cardId: paymentCards.id,
+          cardBrand: paymentCards.brand,
+          cardLast4: paymentCards.last4,
+        })
+        .from(payments)
+        .leftJoin(paymentCards, eq(paymentCards.id, payments.cardId))
+        .where(eq(payments.userId, id))
+        .orderBy(desc(payments.createdAt), desc(payments.id))
+        .limit(10),
       // The account withdrawals go to, or one waiting for support if there is no other.
       liveAccounts(this.db, id).then(({ approved, pending }) => {
         const account = approved ?? pending;
@@ -342,9 +375,13 @@ export class PeopleAdminService {
           }
         : null,
       customer: {
-        walletKobo: balance('customer_wallet'),
         rating: avg('agent'),
         stats: asCustomer,
+        payments: paid.map(({ cardId, cardBrand, cardLast4, refundedKobo: back, ...r }) => ({
+          ...r,
+          refundedKobo: Number(back),
+          card: cardId ? { id: cardId, brand: cardBrand, last4: cardLast4 } : null,
+        })),
       },
       ratings,
       errands: recent,

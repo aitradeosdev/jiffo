@@ -187,10 +187,10 @@ describe('ledger guards', () => {
     });
 
     it('an admin adjustment', async () => {
-      const who = await signIn(t, 'customer');
+      const who = await signIn(t, 'agent');
       const body = {
         personId: who.userId,
-        account: 'customer_wallet',
+        account: 'agent_available',
         direction: 'credit',
         amountKobo: 70_000,
         note: 'Goodwill for a late delivery',
@@ -214,7 +214,7 @@ describe('ledger guards', () => {
         request(t.http).post('/v1/admin/money/adjustments').set(h).send(body),
       );
       expect(again.body).toMatchObject({ posted: false });
-      expect((await balanceOf(t, who)).balanceKobo).toBe(70_000);
+      expect((await balanceOf(t, who)).availableKobo).toBe(70_000);
     });
 
     it('settling a dispute', async () => {
@@ -240,7 +240,7 @@ describe('ledger guards', () => {
 
   describe('revenue', () => {
     it('raises an alert when platform revenue goes below zero', async () => {
-      const who = await signIn(t, 'customer');
+      const who = await signIn(t, 'agent');
       const revenue = await t.app.get(LedgerService).balance(t.db, { type: 'platform_revenue' }, 'NG');
       // Goodwill credits bigger than everything earned so far.
       const adjust = async (direction: 'credit' | 'debit') =>
@@ -252,7 +252,7 @@ describe('ledger guards', () => {
                 .set(h)
                 .send({
                   personId: who.userId,
-                  account: 'customer_wallet',
+                  account: 'agent_available',
                   direction,
                   amountKobo: Math.max(0, revenue) + 100_000,
                   note: 'Goodwill bigger than revenue',

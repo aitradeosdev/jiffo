@@ -4,12 +4,12 @@
 
 ## What's in it
 
-- **Overview:** today's errands, agents online, net revenue (revenue less payment provider costs), top-ups and the fees Jiffo absorbs, withdrawals, and anything that needs attention.
+- **Overview:** today's errands, agents online, net revenue (revenue less payment provider costs), payments received and the fees Jiffo absorbs on them, withdrawals, and anything that needs attention.
 - **Errands and disputes:** search every errand, read its full history (timeline, chat, photos, money), and settle disputes, the standard way or by splitting the money held. An urgent errand's page lists every offer of it in order: to whom, their place in the ranking, the score and its parts, how far and how long away they were, and what they did and when; and, once it was open to everyone, who was told.
 - **Matching** ([matching.md](matching.md), M15): for errands sent over the last day, week or month, per state and category, the median time to a first offer and to an agent accepting, offers per urgent errand, the share of urgent errands that opened to everyone (even if their fee was raised after) and the share that expired, and the pickup time the offer was ranked with against how long the agent took. Then the agents with the most offers: how many they accepted, declined and let run out, and their acceptance and completion rates. An agent's own page shows the same, with any pause on their offers.
-- **People:** customers and agents, with their activity and money; set agent tiers, suspend and reactivate accounts, and adjust balances.
+- **People:** customers and agents, with their activity; a customer's latest payments, an agent's balance. Set agent tiers, suspend and reactivate accounts, and adjust agents' balances. Customers keep no money with Jiffo: they pay each errand by card or from their bank.
 - **Applications:** agent applications by state. The ones whose checks didn't all pass wait in review, longest first; operations approves or declines each from the agent's page, seeing the provider's results and what the agent typed, never their documents. A decline's reason is shown to the agent. The providers page says which IDs each identity provider checks. Customers don't check their ID, so only agents have one to review.
-- **Money:** what Jiffo holds, earns and pays providers (net revenue), top-ups, withdrawals and the nightly check against the payment provider.
+- **Money:** what Jiffo holds, earns and pays providers (net revenue); payments, by card, transfer or USSD, with what was given back of each and who sent a bank payment; withdrawals; and the nightly check against the payment provider.
 - **Settings:** prices, fees, commission, timers, limits and identity rules as versioned settings, plus categories and states. Identity has the switch for agents' ID checks (docs/security/controls.md, Identity checks). Sign-in codes can be switched to Test per country (Settings, Security): no texts are sent and the app shows each code, and every page warns while one is on.
 - **Places:** where Jiffo works, by country, state, city and area, and the prices and Matching values each sets (below).
 - **Team and audit log:** who can use the panel, and every change anyone made in it.
@@ -61,7 +61,7 @@ Jiffo works in areas, drawn in cities, in states, in a country.
 | Operations   | Errands, disputes, the Risk and Safety queues, suspending accounts and agent tiers |
 | Disputes     | Settling disputes                                                  |
 | Verification | Agent applications and shared-account flags                        |
-| Finance      | Money: refunds, wallet adjustments, payout accounts and the checks |
+| Finance      | Money: refunds, balance adjustments, payout accounts and the checks |
 | Safety       | The Safety queue, and suspending accounts that put people at risk  |
 | Support      | Look at everything, change nothing                                 |
 
@@ -93,7 +93,7 @@ A teammate with no number yet can't change anyone's account until one is added; 
 
 These changes wait on the Approvals page until a second admin whose role allows them approves:
 
-- every wallet adjustment and refund (finance or an owner)
+- every adjustment to an agent's balance (finance or an owner)
 - a dispute split paying the agent more than the set amount (Settings, Security; disputes, operations or an owner)
 - every settings change, including fees, timers and limits (an owner)
 - a new teammate, a role change, or giving a disabled teammate their access back (an owner)
@@ -104,7 +104,7 @@ The person who asked can never approve their own request, and the database refus
 
 ## Disputes
 
-The disputes team settles a dispute as complete or cancelled, the standard way or by splitting the money held: the fee between the agent, Jiffo and the customer, the item money between the agent and the customer, and, when the customer never locked the item amount, up to that amount from their wallet for the agent. Every action needs a reason, which stays in the timeline and the audit log and is never shown to the customer or agent.
+The disputes team settles a dispute as complete or cancelled, the standard way or by splitting the money held: the fee between the agent, Jiffo and the customer, the item money between the agent and the customer, and, when the customer never locked the item amount, up to that amount for the agent: charged to their card, or from what they paid from their bank and isn't held. Every action needs a reason, which stays in the timeline and the audit log and is never shown to the customer or agent.
 
 ## Audit log
 

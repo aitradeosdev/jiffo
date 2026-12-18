@@ -5,41 +5,24 @@ import { Badge, Card, Empty, tableClass, tdClass, thClass } from '@/components/u
 import { api, getCountry } from '@/lib/api';
 import { nameOf, type PersonRef } from '@/lib/errands';
 import { dateTime, money } from '@/lib/format';
+import { PAYMENT_PURPOSE, PAYMENT_STATUS, paidHow, paymentReason, type Payment } from '@/lib/payments';
 import { listLink } from '@/lib/links';
 
-export const metadata: Metadata = { title: 'Top-ups' };
+export const metadata: Metadata = { title: 'Payments' };
 
 const FILTERS = [
   { value: 'all', label: 'All' },
   { value: 'pending', label: 'Waiting' },
-  { value: 'expired', label: 'Expired' },
   { value: 'failed', label: 'Failed' },
   { value: 'mismatch', label: 'Sender name differs' },
 ] as const;
-const STATUS = {
-  pending: { label: 'Waiting for transfer', tone: 'neutral' },
-  succeeded: { label: 'Received', tone: 'brand' },
-  failed: { label: 'Failed', tone: 'danger' },
-  expired: { label: 'Expired, never paid', tone: 'neutral' },
-} as const;
 
-interface Deposit {
-  id: string;
-  createdAt: string;
-  status: keyof typeof STATUS;
-  /** one_time: to an account number issued for this top-up. fixed: to the customer's own account number, from when those were given. */
-  method: 'one_time' | 'fixed';
-  reference: string;
-  amountKobo: number;
-  paidKobo: number | null;
-  feesKobo: number | null;
-  senderName: string | null;
+interface Row extends Payment {
   senderBank: string | null;
-  senderMismatch: boolean;
   person: PersonRef;
 }
 
-export default async function TopUpsPage({
+export default async function PaymentsPage({
   searchParams,
 }: {
   searchParams: Promise<{ filter?: string; q?: string; before?: string }>;
@@ -54,43 +37,45 @@ export default async function TopUpsPage({
     ...(q ? { q } : {}),
     ...(p.before ? { before: p.before } : {}),
   });
-  const page = await api<{ deposits: Deposit[]; next: string | null }>(`/admin/money/deposits?${query}`);
+  const page = await api<{ payments: Row[]; next: string | null }>(`/admin/money/payments?${query}`);
   const naira = (kobo: number) => money(kobo, country.currency);
   const current = { filter, q };
   const link = (changes: Record<string, string | null>) =>
-    listLink('/money/top-ups', current, changes, { filter: 'all' });
+    listLink('/money/payments', current, changes, { filter: 'all' });
 
   return (
     <>
       <ListControls
-        base="/money/top-ups"
-        label="Filter top-ups"
+        base="/money/payments"
+        label="Filter payments"
         filters={FILTERS}
         current={filter}
         link={(f) => link({ filter: f, before: null })}
         q={q}
-        searchLabel="Search top-ups"
+        searchLabel="Search payments"
         placeholder="Name, phone or reference"
         hidden={filter !== 'all' ? { filter } : undefined}
       />
       <Card padded={false}>
-        {page.deposits.length === 0 ? (
-          <Empty title={q ? `Nothing matches “${q}”` : 'No top-ups here'} />
+        {page.payments.length === 0 ? (
+          <Empty title={q ? `Nothing matches “${q}”` : 'No payments here'} />
         ) : (
           <div className="overflow-x-auto">
             <table className={tableClass}>
               <thead className="border-b border-line">
                 <tr>
                   <th className={thClass}>Customer</th>
+                  <th className={thClass}>For</th>
                   <th className={thClass}>Status</th>
-                  <th className={`${thClass} text-right`}>Received</th>
-                  <th className={`${thClass} text-right`}>Fee Jiffo paid</th>
+                  <th className={`${thClass} text-right`}>Paid</th>
+                  <th className={`${thClass} text-right`}>Provider fee</th>
+                  <th className={`${thClass} text-right`}>Given back</th>
                   <th className={thClass}>Sent from</th>
                   <th className={thClass}>When</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
-                {page.deposits.map((d) => (
+                {page.payments.map((d) => (
                   <tr key={d.id}>
                     <td className={tdClass}>
                       <Link href={`/people/${d.person.id}`} className="font-bold hover:underline">
@@ -99,10 +84,20 @@ export default async function TopUpsPage({
                       <div className="num text-[13px] text-ink-3">{d.reference}</div>
                     </td>
                     <td className={tdClass}>
-                      <Badge tone={STATUS[d.status].tone}>{STATUS[d.status].label}</Badge>
-                      <div className="mt-1 text-[13px] text-ink-3">
-                        {d.method === 'fixed' ? 'To their own account number' : 'To a one-time account number'}
-                      </div>
+                      {d.errandId ? (
+                        <Link href={`/errands/${d.errandId}`} className="font-semibold hover:underline">
+                          {PAYMENT_PURPOSE[d.purpose]}
+                        </Link>
+                      ) : (
+                        <span className="font-semibold">{PAYMENT_PURPOSE[d.purpose]}</span>
+                      )}
+                      <div className="text-[13px] text-ink-3">{paidHow(d)}</div>
+                    </td>
+                    <td className={tdClass}>
+                      <Badge tone={PAYMENT_STATUS[d.status].tone}>{PAYMENT_STATUS[d.status].label}</Badge>
+                      {d.failureReason ? (
+                        <div className="mt-1 text-[13px] text-ink-3">{paymentReason(d.failureReason)}</div>
+                      ) : null}
                     </td>
                     <td className={`${tdClass} num text-right font-semibold`}>
                       {d.paidKobo !== null ? (
@@ -112,6 +107,9 @@ export default async function TopUpsPage({
                       )}
                     </td>
                     <td className={`${tdClass} num text-right`}>{d.feesKobo !== null ? naira(d.feesKobo) : '—'}</td>
+                    <td className={`${tdClass} num text-right`}>
+                      {d.refundedKobo > 0 ? naira(d.refundedKobo) : <span className="text-ink-3">—</span>}
+                    </td>
                     <td className={tdClass}>
                       {d.senderName ? (
                         <>
