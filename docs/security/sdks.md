@@ -21,6 +21,7 @@ uses it.
 | `expo`, `expo-router`, `@expo/metro-runtime`, `expo-constants`, `expo-status-bar`, `expo-splash-screen`, `expo-font`, `@expo-google-fonts/figtree` | The app itself: screens, navigation, start-up, fonts | Nothing beyond the app |
 | `expo-system-ui` | The colour of the window behind the screens, matched to the light or dark theme so no screen opens with a white flash, and the light and dark setting on Android | Nothing beyond the app |
 | `react`, `react-native`, `react-native-screens`, `react-native-safe-area-context`, `react-native-svg`, `react-dom`, `react-native-web` | Drawing the screens | Nothing beyond the app |
+| `react-native-gesture-handler` 3.3, `react-native-reanimated` 4.7, `react-native-worklets` 0.13 | Dragging the home screen's sheet up and down over the map. The drag is followed and the sheet moved on the phone's UI thread, so it keeps up with the finger while the app is busy. Software Mansion's, MIT-licensed, at the versions Expo pins for SDK 58 | Nothing beyond the app |
 | `expo-screen-capture` | Blocking screenshots and screen recording on the PIN, wallet, ID and selfie screens (A9) | Nothing beyond the app |
 | `expo-secure-store` | Keeping the sign-in tokens in the phone's keychain or keystore, and the agent's app PIN behind their fingerprint or face when they turn that on | The keychain, Face ID or fingerprint |
 | `expo-crypto` | The random key that names this install as a device, and the hash of a signed money request's body | Nothing beyond the app |
@@ -57,6 +58,8 @@ Android release builds are shrunk and obfuscated with R8 (`expo-build-properties
 | --- | --- |
 | Expo's modules, including Jiffo's `modules/app-attest` and `modules/device-key` | `expo-modules-core`'s rules keep every module's constructor and definition, records, shared objects and views. Jiffo's modules reach nothing else by name. |
 | React Native, `react-native-screens`, `react-native-svg`, `react-native-safe-area-context` | Their own consumer rules, and React Native's `@DoNotStrip` |
+| `react-native-reanimated`, `react-native-worklets` | Their own consumer rules, which keep all their classes |
+| `react-native-gesture-handler` | React Native's: its module is a native module, which React Native's rules keep with its native methods, and what its C++ reaches is marked `@DoNotStrip` |
 | `react-native-nitro-modules`, `react-native-quick-crypto` | Nitro marks the classes its C++ reaches with `@Keep` and `@DoNotStrip`; quick-crypto's are in C++ |
 | Smile ID (`usesmileid_bridge`, `usesmileid_mlkit_face`, kamera) and Google's ML Kit | Smile ID's own consumer rules, which keep their module and analyser classes, and ML Kit's in its library |
 | Play Integrity, Google Maps, Mapbox's Maps SDK, Lottie | Their own consumer rules, in their libraries |
