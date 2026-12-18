@@ -10,7 +10,7 @@ import {
   approved,
   createErrand,
   createTestApp,
-  fund,
+  savedCard,
   signIn,
   type Person,
   type TestApp,
@@ -52,7 +52,7 @@ describe('the board', () => {
     original = (await request(t.http).get('/v1/admin/settings?country=NG').set(owner.headers).expect(200)).body;
     await matching(DEFAULT_MATCHING_SETTINGS);
     customer = await signIn(t, 'customer');
-    await fund(t, customer, 100_000_000);
+    await savedCard(t, customer);
   });
   afterEach(() => {
     sockets.splice(0).forEach((s) => s.disconnect());

@@ -5,7 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { goBack } from '@/nav';
 import { FEE_STEP_KOBO, serviceFee } from '@jiffo/shared';
 import { useSession } from '@/auth/session';
-import { ApiError, errorMessage } from '@/api/client';
+import { errorMessage } from '@/api/client';
 import { outsideMessage, outsideStops } from '@/errands/outside';
 import { useCountryConfig } from '@/api/useCountryConfig';
 import { useResource } from '@/api/useResource';
@@ -13,6 +13,11 @@ import { draftStops, useDraft } from '@/errands/draft';
 import type { ErrandView, Quote } from '@/errands/types';
 import { liveSchedule, staleSchedule, whenLabel } from '@/errands/when';
 import { naira } from '@/money';
+import type { UssdBank } from '@/payments/bank-pay';
+import { CardPicker, CardsNotLoaded } from '@/payments/card-picker';
+import { cardLabel, type SavedCard } from '@/payments/cards';
+import { cardDeclined, choosePay, paysWith } from '@/payments/errand-pay';
+import { UssdBankPicker } from '@/payments/ussd-bank-picker';
 import { useColors } from '@/theme/theme';
 import { fonts } from '@/theme/tokens';
 import { Button, Text } from '@/ui/kit';
@@ -30,7 +35,17 @@ export default function Review() {
   const { api } = useSession();
   const { config } = useCountryConfig();
   const { draft, update, reset } = useDraft();
-  const wallet = useResource<{ balanceKobo: number }>('/v1/wallet');
+  const cards = useResource<{ cards: SavedCard[] }>('/v1/payment-methods');
+  // The card picked (its id), 'transfer' or 'ussd'; until then the default card, else a bank transfer.
+  const [picked, setPicked] = useState<string | null>(null);
+  const [picking, setPicking] = useState<'way' | 'bank' | null>(null);
+  // The bank a USSD payment is dialled from.
+  const [ussdBank, setUssdBank] = useState<UssdBank | null>(null);
+  // Until the cards load, only a bank way the customer picks: cards that can't be loaded leave them to choose.
+  const choice = choosePay(cards.data?.cards ?? null, picked);
+  const byCard = choice?.kind === 'card';
+  // Paid from the bank before it goes out to agents, and given back if none takes it.
+  const byBank = choice?.kind === 'transfer' || choice?.kind === 'ussd';
   const [quote, setQuote] = useState<Quote | null>(null);
   const [error, setError] = useState<string | null>(null);
   // The quote's answer when a stop is outside the areas where Jiffo works: those stops by position (empty when it
@@ -84,15 +99,14 @@ export default function Review() {
   // The service fee where the pickup is, for whatever fee the customer picks (the country's from an older API).
   const service = ready ? serviceFee(fee, quote.prices ?? config.settings.fees) : 0;
   const held = fee + service;
-  // Unknown until the wallet loads: never tell a funded customer they're short while it does.
-  const balance = wallet.data?.balanceKobo ?? null;
-  const short = balance === null ? 0 : Math.max(0, held - balance);
   const diff = quote ? fee - quote.suggestedFeeKobo : 0;
   const canLower = !!quote && fee - FEE_STEP_KOBO >= quote.minFeeKobo;
 
   const request = async () => {
     // Checked again on tap: the time may have come too close since the screen last drew.
     if (staleSchedule(draft.scheduledFor)) return tick((n) => n + 1);
+    if (!choice) return;
+    if (choice.kind === 'ussd' && !ussdBank) return setPicking('bank');
     setBusy(true);
     setError(null);
     try {
@@ -102,20 +116,34 @@ export default function Review() {
         buy,
         urgent: draft.urgent,
         feeKobo: fee,
+        ...paysWith(choice),
         ...(draft.scheduledFor ? { scheduledFor: draft.scheduledFor } : {}),
-        stops: stops.map((s) => ({ kind: s.kind, label: s.name, address: s.address, lat: s.lat, lng: s.lng })),
+        // A stop's name is at most 60 characters on the server: a long one from the maps provider is cut to fit.
+        stops: stops.map((s) => ({
+          kind: s.kind,
+          label: s.name.slice(0, 60),
+          address: s.address,
+          lat: s.lat,
+          lng: s.lng,
+        })),
       });
+      if (choice.kind === 'transfer' || choice.kind === 'ussd') {
+        // The account number or code to pay it with, asked for now: the errand shows it, and asks again if this
+        // didn't go through.
+        await api
+          .post(
+            `/v1/errands/${errand.id}/pay`,
+            choice.kind === 'ussd' ? { method: 'ussd', bank: ussdBank!.code } : { method: 'transfer' },
+          )
+          .catch(() => undefined);
+      }
       reset();
       router.dismissAll();
       router.replace(`/errand/${errand.id}`);
     } catch (e) {
-      // Only verified customers send errands: the check comes first, and the errand waits here.
-      if (e instanceof ApiError && e.code === 'identity_required') {
-        router.push('/verify');
-        return;
-      }
       setError(errorMessage(e));
-      wallet.reload();
+      // A card removed or run out since the list loaded: the list again, without it.
+      if (cardDeclined(e)) cards.reload();
     } finally {
       setBusy(false);
     }
@@ -126,17 +154,14 @@ export default function Review() {
       <Button label="Pick a new time" onPress={() => router.push('/when')} />
       <Button kind="plain" label="Send it now instead" onPress={() => update({ scheduledFor: null })} />
     </View>
-  ) : balance === null ? (
-    wallet.error ? (
-      <Button label="Try again" onPress={() => wallet.reload()} />
+  ) : !choice ? (
+    cards.error ? (
+      <Button label="Choose how to pay" onPress={() => setPicking('way')} />
     ) : (
-      <Button label="Checking your wallet" loading />
+      <Button label="Checking your payment methods" loading />
     )
-  ) : short > 0 ? (
-    <Button
-      label={`Add ${naira(short)} to continue`}
-      onPress={() => router.push({ pathname: '/topup', params: { amount: String(short) } })}
-    />
+  ) : choice.kind === 'ussd' && !ussdBank ? (
+    <Button label="Choose your bank" onPress={() => setPicking('bank')} />
   ) : (
     <Button
       label={`${schedule ? 'Schedule errand' : 'Request agent'} · ${naira(held)}`}
@@ -232,37 +257,64 @@ export default function Review() {
             <View style={styles.lines}>
               <Line label="Service fee" value={naira(service)} />
               <View style={[styles.tot, { borderTopColor: c.line }]}>
-                <Line label="Held when an agent accepts" value={naira(held)} bold />
+                <Line
+                  label={
+                    byCard
+                      ? 'Charged when an agent accepts'
+                      : byBank
+                        ? 'Paid now, given back if no agent takes it'
+                        : 'Total'
+                  }
+                  value={naira(held)}
+                  bold
+                />
               </View>
             </View>
 
             <List>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={balance === null ? 'Wallet' : `Wallet, ${naira(balance)}`}
-                onPress={() => router.push('/topup')}
-                style={styles.payline}
-              >
-                <IconCircle icon="wallet" />
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.paylineTitle}>{balance === null ? 'Wallet' : `Wallet · ${naira(balance)}`}</Text>
-                  <Text
-                    variant="note"
-                    style={{
-                      fontFamily: fonts.medium,
-                      color: balance === null ? c.ink3 : short > 0 ? c.urgent : c.brandInk,
-                    }}
-                  >
-                    {balance === null
-                      ? (wallet.error ?? 'Checking your balance…')
-                      : short > 0
-                        ? `Top up ${naira(short)} to continue`
-                        : 'Covers this errand'}
-                  </Text>
-                </View>
-                <Icon name="chev" size={18} />
-              </Pressable>
+              {choice?.kind === 'card' ? (
+                <PayLine
+                  icon="paycard"
+                  title={cardLabel(choice.card)}
+                  note="Nothing is charged until an agent accepts"
+                  onPress={() => setPicking('way')}
+                />
+              ) : choice?.kind === 'transfer' ? (
+                <PayLine
+                  icon="bank"
+                  title="Bank transfer"
+                  note="To a one-time account number, shown next"
+                  onPress={() => setPicking('way')}
+                />
+              ) : choice?.kind === 'ussd' ? (
+                <>
+                  <PayLine
+                    icon="phone"
+                    title="USSD"
+                    note="Dial a code from your bank, shown next"
+                    onPress={() => setPicking('way')}
+                  />
+                  <PayLine
+                    icon="bank"
+                    title={ussdBank ? ussdBank.name : 'Choose your bank'}
+                    note={ussdBank ? 'The bank you dial from' : 'The bank you dial from, to get its code'}
+                    tone={ussdBank ? 'ink3' : 'urgent'}
+                    onPress={() => setPicking('bank')}
+                  />
+                </>
+              ) : (
+                <PayLine
+                  icon="paycard"
+                  title={cards.error ? 'Choose how to pay' : 'Pay with'}
+                  note={cards.error ? 'A card, a bank transfer or USSD' : 'Checking your cards…'}
+                  tone={cards.error ? 'urgent' : 'ink3'}
+                  onPress={() => setPicking('way')}
+                />
+              )}
             </List>
+            {cards.error && !cards.data ? (
+              <CardsNotLoaded error={cards.error} onRetry={() => void cards.reload()} retrying={cards.loading} />
+            ) : null}
 
             {stale ? (
               <Text tone="urgent" accessibilityLiveRegion="polite">
@@ -278,7 +330,68 @@ export default function Review() {
           </>
         )}
       </Sheet>
+      <CardPicker
+        visible={picking === 'way'}
+        onClose={() => setPicking(null)}
+        cards={cards}
+        selected={choice ? (choice.kind === 'card' ? choice.card.id : choice.kind) : null}
+        onPick={(next) => {
+          setPicked(next);
+          setError(null);
+        }}
+        pickAdded
+        bank={{
+          transfer: 'Pay now to a one-time account number. Given back if no agent takes it',
+          ussd: 'Pay now by dialling a code from your bank. Given back if no agent takes it',
+        }}
+      />
+      <UssdBankPicker
+        visible={picking === 'bank'}
+        onClose={() => setPicking(null)}
+        selected={ussdBank?.code ?? null}
+        onPick={(bank) => {
+          setUssdBank(bank);
+          setError(null);
+        }}
+      />
     </View>
+  );
+}
+
+/** How the errand is paid, as a line to tap to change it. */
+function PayLine({
+  icon,
+  title,
+  note,
+  tone = 'ink3',
+  onPress,
+}: {
+  icon: string;
+  title: string;
+  note: string;
+  tone?: 'ink3' | 'urgent' | 'brand';
+  onPress: () => void;
+}) {
+  const c = useColors();
+  const color = tone === 'urgent' ? c.urgent : tone === 'brand' ? c.brandInk : c.ink3;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${title}. ${note}. Change`}
+      onPress={onPress}
+      style={styles.payline}
+    >
+      <IconCircle icon={icon} />
+      <View style={{ flex: 1 }}>
+        <Text style={styles.paylineTitle}>{title}</Text>
+        <Text variant="note" style={{ fontFamily: fonts.medium, color }}>
+          {note}
+        </Text>
+      </View>
+      <Text variant="note" style={{ fontFamily: fonts.semibold, color: c.brandInk }}>
+        Change
+      </Text>
+    </Pressable>
   );
 }
 

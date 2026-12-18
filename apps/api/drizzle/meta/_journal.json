@@ -407,6 +407,55 @@
       "when": 1795334291127,
       "tag": "0057_two_at_once",
       "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1797574804263,
+      "tag": "0058_customers_without_id_check",
+      "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1797586115858,
+      "tag": "0059_saved_cards",
+      "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1797590189605,
+      "tag": "0060_errand_card_payments",
+      "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "7",
+      "when": 1797594373392,
+      "tag": "0061_errand_bank_payments",
+      "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "7",
+      "when": 1797606078593,
+      "tag": "0062_no_customer_wallet",
+      "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "7",
+      "when": 1797607501281,
+      "tag": "0063_reconciliation_pending_payments",
+      "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "7",
+      "when": 1797607508933,
+      "tag": "0064_reconciliation_drop_pending_deposits",
+      "breakpoints": true
     }
   ]
 }

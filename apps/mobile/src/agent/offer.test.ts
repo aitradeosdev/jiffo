@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  asOffered,
   barShare,
   customerLine,
+  customerName,
   isOfferPush,
   isPushForOffer,
   offerEndsAt,
@@ -32,7 +34,7 @@ const offer: Offer = {
   },
   pickup: { area: 'Awoyaya, Lagos', km: 1.2 },
   dropoff: { area: 'Lekki Phase 1, Lagos', km: 9.8 },
-  customer: { firstName: 'Ada', lastInitial: 'O', verified: true, rating: 4.8, completedErrands: 12 },
+  customer: { firstName: 'Ada', lastInitial: 'O', rating: 4.8, completedErrands: 12 },
 };
 
 /** An urgent errand offered to this agent alone, ringing, for a short time (docs/matching.md, M6). */
@@ -50,13 +52,27 @@ describe('an offer', () => {
   });
 
   it('says who the customer is without their full name', () => {
-    expect(customerLine(offer.customer)).toBe('Ada O. · Verified · 4.8 ★ · 12 errands');
-    expect(
-      customerLine({ firstName: 'Ada', lastInitial: null, verified: false, rating: null, completedErrands: 1 }),
-    ).toBe('Ada · 1 errand');
-    expect(
-      customerLine({ firstName: null, lastInitial: null, verified: false, rating: null, completedErrands: 0 }),
-    ).toBe('A new customer');
+    // Customers don't check their ID, so none is called verified.
+    expect(customerLine(offer.customer)).toBe('Ada O. · 4.8 ★ · 12 errands');
+    expect(customerLine({ firstName: 'Ada', lastInitial: null, rating: null, completedErrands: 1 })).toBe(
+      'Ada · 1 errand',
+    );
+    expect(customerLine({ firstName: null, lastInitial: null, rating: null, completedErrands: 0 })).toBe(
+      'A new customer',
+    );
+  });
+
+  it('shows customers, from their own account, what an offer tells agents about them', () => {
+    // Built as the API builds an offer's customer: the first name, the last name's initial, and the same numbers.
+    const seen = asOffered({ firstName: 'Ada', lastName: ' obi ' }, { ratingAvg: 4.8, errandsCompleted: 12 });
+    expect(seen).toEqual(offer.customer);
+    expect(customerName(seen)).toBe('Ada O.');
+    expect(customerLine(seen)).toBe('Ada O. · 4.8 ★ · 12 errands');
+    const fresh = { ratingAvg: null, errandsCompleted: 0 };
+    expect(customerName(asOffered({ firstName: 'Ada', lastName: null }, fresh))).toBe('Ada');
+    expect(customerName(asOffered({ firstName: 'Ada', lastName: '  ' }, fresh))).toBe('Ada');
+    expect(customerName(asOffered({ firstName: null, lastName: 'Obi' }, fresh))).toBeNull();
+    expect(customerLine(asOffered({ firstName: 'Ada', lastName: 'Obi' }, fresh))).toBe('Ada O.');
   });
 
   it('lists what the errand involves', () => {

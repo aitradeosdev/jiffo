@@ -12,7 +12,7 @@ import {
   adminAs,
   createErrand,
   createTestApp,
-  fund,
+  savedCard,
   LAGOS_STOPS,
   photo,
   signIn,
@@ -63,7 +63,7 @@ describe('dispute evidence packs', () => {
   const disputed = async () => {
     const customer = await signIn(t, 'customer');
     const agent = await signIn(t, 'agent');
-    await fund(t, customer, 5_000_000);
+    await savedCard(t, customer);
     const errand = await createErrand(t, customer);
     await act(t, agent, errand.id, 'accept');
     await act(t, agent, errand.id, 'send_offer', { amountKobo: 300_000 });

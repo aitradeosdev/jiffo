@@ -11,7 +11,7 @@ import {
   serviceFee,
   splitFeeEscrow,
 } from '../src/money';
-import { CountrySettingsSchema, NIGERIA_DEFAULT_SETTINGS, publicSettings, customerIdTypesOf } from '../src/settings';
+import { CountrySettingsSchema, NIGERIA_DEFAULT_SETTINGS, publicSettings } from '../src/settings';
 import { normaliseIdNumber, yearsOld } from '../src/identity';
 
 describe('money', () => {
@@ -73,18 +73,50 @@ describe('money', () => {
 });
 
 describe('country settings', () => {
-  it('reads settings saved before the deposit and withdrawal limits existed', () => {
+  it('reads settings saved before the withdrawal limit and the transfer account timer existed', () => {
     const old = structuredClone(NIGERIA_DEFAULT_SETTINGS) as {
       limits: Partial<typeof NIGERIA_DEFAULT_SETTINGS.limits>;
       timers: Partial<typeof NIGERIA_DEFAULT_SETTINGS.timers>;
     };
-    delete old.limits.minDepositKobo;
-    delete old.limits.maxDepositKobo;
     delete old.limits.minWithdrawalKobo;
     delete old.timers.depositAccountMinutes;
     const parsed = CountrySettingsSchema.parse(old);
-    expect(parsed.limits).toMatchObject({ minDepositKobo: 10_000, maxDepositKobo: null, minWithdrawalKobo: 10_000 });
+    expect(parsed.limits.minWithdrawalKobo).toBe(10_000);
     expect(parsed.timers.depositAccountMinutes).toBe(30);
+  });
+
+  it('reads settings saved with the wallet top-up limits of before, leaving them out', () => {
+    const old = { ...structuredClone(NIGERIA_DEFAULT_SETTINGS), limits: {} as Record<string, unknown> };
+    Object.assign(old.limits, NIGERIA_DEFAULT_SETTINGS.limits, { minDepositKobo: 10_000, maxDepositKobo: null });
+    const parsed = CountrySettingsSchema.parse(old);
+    expect(parsed.limits).not.toHaveProperty('minDepositKobo');
+    expect(parsed.limits).not.toHaveProperty('maxDepositKobo');
+  });
+
+  it('reads settings saved before saved cards existed', () => {
+    const old = structuredClone(NIGERIA_DEFAULT_SETTINGS) as {
+      limits: Partial<typeof NIGERIA_DEFAULT_SETTINGS.limits>;
+    };
+    delete old.limits.cardCheckKobo;
+    delete old.limits.maxSavedCards;
+    delete old.limits.cardChecksPerDay;
+    const parsed = CountrySettingsSchema.parse(old);
+    expect(parsed.limits).toMatchObject({ cardCheckKobo: 5_000, maxSavedCards: 5, cardChecksPerDay: 5 });
+  });
+
+  it('keeps the card check small and the card limits sensible', () => {
+    const withLimits = (limits: Partial<typeof NIGERIA_DEFAULT_SETTINGS.limits>) =>
+      CountrySettingsSchema.safeParse({
+        ...NIGERIA_DEFAULT_SETTINGS,
+        limits: { ...NIGERIA_DEFAULT_SETTINGS.limits, ...limits },
+      }).success;
+    expect(withLimits({ cardCheckKobo: 0 })).toBe(false);
+    expect(withLimits({ cardCheckKobo: 100_001 })).toBe(false);
+    expect(withLimits({ cardCheckKobo: 100_000 })).toBe(true);
+    expect(withLimits({ maxSavedCards: 0 })).toBe(false);
+    expect(withLimits({ maxSavedCards: 21 })).toBe(false);
+    expect(withLimits({ cardChecksPerDay: 0 })).toBe(false);
+    expect(withLimits({ cardChecksPerDay: 51 })).toBe(false);
   });
 
   it('accepts the Nigerian defaults', () => {
@@ -102,7 +134,10 @@ describe('country settings', () => {
     expect(pub).not.toHaveProperty('limits');
     expect(pub.identity).not.toHaveProperty('provider');
     expect(pub.fees).not.toHaveProperty('commissionBps');
-    expect(pub.wallet).toEqual({ minDepositKobo: 10_000, maxDepositKobo: null, minWithdrawalKobo: 10_000 });
+    // Customers have no wallet: only agents' withdrawals have a smallest amount.
+    expect(pub.wallet).toEqual({ minWithdrawalKobo: 10_000 });
+    // What adding a card costs and how many a customer can keep, for the app to say; not the daily try limit.
+    expect(pub.cards).toEqual({ checkKobo: 5_000, maxSaved: 5 });
     // Whether urgent errands are offered one agent at a time, so the customer's app says how it's matched.
     expect(pub.matching).toEqual({ boardRadiusKm: 10, offers: true });
   });
@@ -124,17 +159,21 @@ describe('ID numbers', () => {
   });
 });
 
-describe("customers' IDs as saved", () => {
-  it('reads a list with an ID document in it as the NIN or the BVN, and keeps any other', () => {
-    expect(customerIdTypesOf(['nin', 'drivers_licence', 'voters_card', 'passport'])).toEqual(['nin', 'bvn']);
-    expect(customerIdTypesOf(['passport'])).toEqual(['nin', 'bvn']);
-    expect(customerIdTypesOf(['bvn'])).toEqual(['bvn']);
-    expect(customerIdTypesOf(['nin', 'bvn'])).toEqual(['nin', 'bvn']);
+describe('settings saved when customers checked their ID', () => {
+  it('still read, without the customer check, its IDs or the ways to add money they named', () => {
+    const old = structuredClone(NIGERIA_DEFAULT_SETTINGS) as unknown as Record<string, Record<string, unknown>>;
+    old.identity = { ...old.identity, customerCheck: true, customerIdTypes: ['nin', 'drivers_licence'] };
+    old.topUps = { oneTimeAccount: true, fixedAccount: true };
+    const read = CountrySettingsSchema.parse(old) as unknown as Record<string, Record<string, unknown>>;
+    expect(read.identity).not.toHaveProperty('customerCheck');
+    expect(read.identity).not.toHaveProperty('customerIdTypes');
+    expect(read).not.toHaveProperty('topUps');
+    expect(read.identity!.agentIdTypes).toEqual(['nin', 'bvn']);
   });
 
-  it('keeps saved settings readable after customers were limited to the NIN and BVN', () => {
-    const old = structuredClone(NIGERIA_DEFAULT_SETTINGS) as unknown as { identity: { customerIdTypes: string[] } };
-    old.identity.customerIdTypes = ['nin', 'drivers_licence', 'voters_card', 'passport'];
-    expect(CountrySettingsSchema.parse(old).identity.customerIdTypes).toEqual(['nin', 'bvn']);
+  it('tell neither app of a customer check', () => {
+    const shown = publicSettings(NIGERIA_DEFAULT_SETTINGS) as unknown as Record<string, Record<string, unknown>>;
+    expect(shown.identity).toEqual({ agentIdTypes: ['nin', 'bvn'], agentCheck: true });
+    expect(shown).not.toHaveProperty('topUps');
   });
 });

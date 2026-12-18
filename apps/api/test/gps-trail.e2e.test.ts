@@ -9,7 +9,7 @@ import {
   adminAs,
   createErrand,
   createTestApp,
-  fund,
+  savedCard,
   LAGOS_STOPS,
   signIn,
   type Person,
@@ -67,7 +67,7 @@ describe('the GPS trail', () => {
   const onErrand = async () => {
     const customer = await signIn(t, 'customer');
     const agent = await signIn(t, 'agent');
-    await fund(t, customer);
+    await savedCard(t, customer);
     const errand = await createErrand(t, customer);
     await act(t, agent, errand.id, 'accept');
     return { customer, agent, errand };
@@ -95,7 +95,7 @@ describe('the GPS trail', () => {
     const agent = await signIn(t, 'agent');
     await report(agent, pickup, { online: true });
     const customer = await signIn(t, 'customer');
-    await fund(t, customer);
+    await savedCard(t, customer);
     const errand = await createErrand(t, customer);
     expect(await trailOf(errand.id)).toEqual([]);
     await act(t, agent, errand.id, 'accept');
@@ -147,7 +147,7 @@ describe('the GPS trail', () => {
   it("keeps positions only for the errands that follow the agent now, and a failed write doesn't fail the report", async () => {
     const customer = await signIn(t, 'customer');
     const agent = await signIn(t, 'agent');
-    await fund(t, customer, 5_000_000);
+    await savedCard(t, customer);
     const first = await createErrand(t, customer);
     const second = await createErrand(t, customer);
     await act(t, agent, first.id, 'accept');

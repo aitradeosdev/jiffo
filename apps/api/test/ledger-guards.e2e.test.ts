@@ -1,20 +1,20 @@
 import { randomUUID } from 'node:crypto';
-import { eq, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { deposits } from '../src/db/schema';
 import { LedgerService } from '../src/money/ledger.service';
 import { ReconciliationService } from '../src/money/reconciliation.service';
-import { WalletService } from '../src/money/wallet.service';
 import {
   act,
   adminAs,
+  agentWithMoney,
   balanceOf,
   clearReconciliationPauses,
   createErrand,
   createTestApp,
   deliverWebhook,
-  fund,
+  moneyProbes,
+  savedCard,
   onlineAtPickup,
   photo,
   signIn,
@@ -50,7 +50,7 @@ describe('ledger guards', () => {
   });
   afterAll(() => t.close());
 
-  const trialBalance = () => t.app.get(WalletService).trialBalance();
+  const { trialBalance, paymentsFor, refundsFor, paidFor, heldFor } = moneyProbes(() => t);
   const event = (who: Person, id: string, name: string, data: Record<string, unknown> = {}) =>
     request(t.http).post(`/v1/errands/${id}/events`).set(who.headers).send({ event: name, data });
   const pinOf = async (customer: Person, id: string) =>
@@ -60,9 +60,10 @@ describe('ledger guards', () => {
     await request(t.http).patch('/v1/me').set(who.headers).send({ lastName: 'Bakare' }).expect(200);
     return who;
   }
-  async function customer(kobo = 2_000_000) {
+  /** A customer with a saved card, which pays for their errands. */
+  async function customer() {
     const who = await signIn(t, 'customer');
-    await fund(t, who, kobo);
+    await savedCard(t, who);
     return who;
   }
 
@@ -81,7 +82,7 @@ describe('ledger guards', () => {
     });
 
     it('never lets a person’s balance go below zero', async () => {
-      const who = await customer();
+      const who = await agentWithMoney(t);
       await expect(
         t.db.execute(sql`update ledger_accounts set balance = -1 where owner_id = ${who.userId}`),
       ).rejects.toThrow(/ledger_accounts_balance_ck/);
@@ -89,18 +90,19 @@ describe('ledger guards', () => {
   });
 
   describe('50 identical requests at once move money once', () => {
-    it('a top-up webhook', async () => {
+    it('a payment webhook', async () => {
       const who = await signIn(t, 'customer');
-      const res = await request(t.http)
-        .post('/v1/wallet/deposits')
+      const errand = await createErrand(t, who, { payWith: 'transfer' });
+      const asked = await request(t.http)
+        .post(`/v1/errands/${errand.id}/pay`)
         .set(who.headers)
-        .send({ amountKobo: 500_000 })
-        .expect(201);
-      const [row] = await t.db.select().from(deposits).where(eq(deposits.id, res.body.id));
-      const hook = t.payments.pay(row!.reference);
+        .send({ method: 'transfer' })
+        .expect(200);
+      const hook = t.payments.pay(asked.body.payment.reference);
       const results = await burst(() => deliverWebhook(t, hook));
       expect(results.every((r) => r.status === 200)).toBe(true);
-      expect((await balanceOf(t, who)).balanceKobo).toBe(500_000);
+      expect(await paidFor(errand.id)).toBe(FEE + SERVICE);
+      expect(await trialBalance()).toBe(0);
     });
 
     it('accepting an errand', async () => {
@@ -112,7 +114,8 @@ describe('ledger guards', () => {
       const results = await burst(() => event(agents[Math.floor(Math.random() * agents.length)]!, errand.id, 'accept'));
       // Once taken, the errand is gone for other agents (404).
       expect(succeeded(results, [409, 404])).toBe(1);
-      expect((await balanceOf(t, buyer)).balanceKobo).toBe(2_000_000 - FEE - SERVICE);
+      // The card is charged once.
+      expect(await paymentsFor(errand.id)).toMatchObject([{ amountKobo: FEE + SERVICE, status: 'succeeded' }]);
       expect(await trialBalance()).toBe(0);
     });
 
@@ -124,12 +127,15 @@ describe('ledger guards', () => {
       await act(t, runner, errand.id, 'send_offer', { amountKobo: 400_000 });
       const results = await burst(() => event(buyer, errand.id, 'accept_offer'));
       expect(succeeded(results)).toBe(1);
-      // The fee rose once, from 250,000 to 400,000, with the service fee on the new fee.
-      expect((await balanceOf(t, buyer)).balanceKobo).toBe(2_000_000 - 400_000 - 40_000);
+      // The fee rose once, from 250,000 to 400,000, with the service fee on the new fee: the card paid the difference.
+      expect((await paymentsFor(errand.id)).map((p) => [p.amountKobo, p.status])).toEqual([
+        [FEE + SERVICE, 'succeeded'],
+        [400_000 + 40_000 - FEE - SERVICE, 'succeeded'],
+      ]);
     });
 
     it('locking item money', async () => {
-      const buyer = await customer(5_000_000);
+      const buyer = await customer();
       const runner = await agent();
       const errand = await createErrand(t, buyer, { categoryKey: 'groceries' });
       await act(t, runner, errand.id, 'accept');
@@ -140,7 +146,10 @@ describe('ledger guards', () => {
       });
       const results = await burst(() => event(buyer, errand.id, 'lock_item_amount'));
       expect(succeeded(results)).toBe(1);
-      expect((await balanceOf(t, buyer)).balanceKobo).toBe(5_000_000 - FEE - SERVICE - 1_000_000);
+      expect((await paymentsFor(errand.id)).map((p) => [p.amountKobo, p.status])).toEqual([
+        [FEE + SERVICE, 'succeeded'],
+        [1_000_000, 'succeeded'],
+      ]);
     });
 
     it('entering the hand-off PIN', async () => {
@@ -165,19 +174,23 @@ describe('ledger guards', () => {
       await act(t, runner, errand.id, 'start');
       await act(t, runner, errand.id, 'mark_delivered');
       await act(t, runner, errand.id, 'confirm_pin', { pin: await pinOf(buyer, errand.id) });
-      const before = (await balanceOf(t, buyer)).balanceKobo;
+      const before = (await balanceOf(t, runner)).heldKobo;
       const results = await burst(() =>
         request(t.http).post(`/v1/errands/${errand.id}/tip`).set(buyer.headers).send({ amountKobo: 50_000 }),
       );
       expect(succeeded(results)).toBe(1);
-      expect(before - (await balanceOf(t, buyer)).balanceKobo).toBe(50_000);
+      expect((await balanceOf(t, runner)).heldKobo - before).toBe(50_000);
+      // The card is charged for it once: nothing taken twice and given back.
+      const tips = (await paymentsFor(errand.id)).filter((p) => p.purpose === 'tip');
+      expect(tips).toMatchObject([{ amountKobo: 50_000, status: 'succeeded' }]);
+      expect(await refundsFor(errand.id)).toEqual([]);
     });
 
     it('an admin adjustment', async () => {
-      const who = await signIn(t, 'customer');
+      const who = await signIn(t, 'agent');
       const body = {
         personId: who.userId,
-        account: 'customer_wallet',
+        account: 'agent_available',
         direction: 'credit',
         amountKobo: 70_000,
         note: 'Goodwill for a late delivery',
@@ -201,7 +214,7 @@ describe('ledger guards', () => {
         request(t.http).post('/v1/admin/money/adjustments').set(h).send(body),
       );
       expect(again.body).toMatchObject({ posted: false });
-      expect((await balanceOf(t, who)).balanceKobo).toBe(70_000);
+      expect((await balanceOf(t, who)).availableKobo).toBe(70_000);
     });
 
     it('settling a dispute', async () => {
@@ -227,7 +240,7 @@ describe('ledger guards', () => {
 
   describe('revenue', () => {
     it('raises an alert when platform revenue goes below zero', async () => {
-      const who = await signIn(t, 'customer');
+      const who = await signIn(t, 'agent');
       const revenue = await t.app.get(LedgerService).balance(t.db, { type: 'platform_revenue' }, 'NG');
       // Goodwill credits bigger than everything earned so far.
       const adjust = async (direction: 'credit' | 'debit') =>
@@ -239,7 +252,7 @@ describe('ledger guards', () => {
                 .set(h)
                 .send({
                   personId: who.userId,
-                  account: 'customer_wallet',
+                  account: 'agent_available',
                   direction,
                   amountKobo: Math.max(0, revenue) + 100_000,
                   note: 'Goodwill bigger than revenue',
@@ -288,7 +301,8 @@ describe('ledger guards', () => {
       // Nobody else can move the money now.
       await act(t, runner, errand.id, 'start', {}, 409);
       await act(t, buyer, errand.id, 'cancel', {}, 409);
-      expect((await balanceOf(t, buyer)).balanceKobo).toBe(2_000_000 - FEE - SERVICE);
+      expect(await heldFor(errand.id)).toEqual({ feeKobo: FEE + SERVICE, itemsKobo: 0 });
+      expect(await refundsFor(errand.id)).toEqual([]);
 
       const delivered = await createErrand(t, buyer);
       await act(t, runner, delivered.id, 'accept');

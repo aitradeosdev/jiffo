@@ -9,7 +9,7 @@ export const metadata: Metadata = { title: 'Money' };
 
 interface Summary {
   days: number;
-  held: { customerWalletsKobo: number; agentAvailableKobo: number; agentHeldKobo: number; escrowKobo: number };
+  held: { agentAvailableKobo: number; agentHeldKobo: number; escrowKobo: number };
   platform: {
     providerCashKobo: number;
     revenueKobo: number;
@@ -20,22 +20,15 @@ interface Summary {
   earnings: { revenueKobo: number; providerChargesKobo: number; netRevenueKobo: number };
   revenue: Array<{ kind: string; label: string; kobo: number }>;
   providerCharges: Array<{ kind: string; label: string; kobo: number }>;
-  topUps: {
+  /** Paid by customers for errands and tips: not the small checks on cards they save, which are given back. */
+  payments: {
     count: number;
     kobo: number;
     feesKobo: number;
     senderMismatch: number;
-    oneTime: TopUpMethod;
-    fixed: TopUpMethod;
   };
-  fixedAccounts: { issued: number; issueCostKobo: number; active: number; pending: number; failed: number };
   withdrawals: { count: number; kobo: number; failed: number; pending: number };
   daily: Array<{ day: string; revenueKobo: number; chargesKobo: number; netKobo: number }>;
-}
-interface TopUpMethod {
-  count: number;
-  kobo: number;
-  feesKobo: number;
 }
 
 const PERIODS = [7, 30, 90];
@@ -46,14 +39,13 @@ export default async function MoneyPage({ searchParams }: { searchParams: Promis
   const country = await getCountry();
   const s = await api<Summary>(`/admin/money/summary?country=${country.code}&days=${days}`);
   const naira = (kobo: number) => money(kobo, country.currency);
-  const owed = s.held.customerWalletsKobo + s.held.agentAvailableKobo + s.held.agentHeldKobo + s.held.escrowKobo;
+  const owed = s.held.agentAvailableKobo + s.held.agentHeldKobo + s.held.escrowKobo;
 
   return (
     <div className="space-y-6">
       <div className="grid gap-6 lg:grid-cols-2">
         <Card title="Held for people now">
           <div className="grid grid-cols-2 gap-5">
-            <Stat label="Customer wallets" value={naira(s.held.customerWalletsKobo)} />
             <Stat label="Held on errands" value={naira(s.held.escrowKobo)} />
             <Stat label="Agents, available" value={naira(s.held.agentAvailableKobo)} />
             <Stat label="Agents, held" value={naira(s.held.agentHeldKobo)} />
@@ -99,7 +91,7 @@ export default async function MoneyPage({ searchParams }: { searchParams: Promis
           <Stat
             label="Payment provider costs"
             value={naira(s.earnings.providerChargesKobo)}
-            hint="Top-up and transfer fees, account numbers issued"
+            hint="Fees on payments, card checks and withdrawals"
           />
           <Stat
             label="Net revenue"
@@ -154,35 +146,29 @@ export default async function MoneyPage({ searchParams }: { searchParams: Promis
 
       <div className="grid gap-6 lg:grid-cols-2">
         <Card
-          title={`Top-ups, last ${days} days`}
+          title={`Payments, last ${days} days`}
           action={
-            <Link href="/money/top-ups" className="text-sm font-semibold underline">
+            <Link href="/money/payments" className="text-sm font-semibold underline">
               See all
             </Link>
           }
         >
           <div className="grid grid-cols-2 gap-5">
-            <Stat label="Received" value={naira(s.topUps.kobo)} hint={`${count(s.topUps.count)} top-ups`} />
+            <Stat
+              label="Received"
+              value={naira(s.payments.kobo)}
+              hint={`${count(s.payments.count)} payments for errands and tips`}
+            />
             <Stat
               label="Fees Jiffo paid"
-              value={naira(s.topUps.feesKobo)}
+              value={naira(s.payments.feesKobo)}
               hint="The provider's charge, not passed on"
             />
             <Stat
-              label="To one-time account numbers"
-              value={naira(s.topUps.oneTime.kobo)}
-              hint={`${count(s.topUps.oneTime.count)} top-ups, ${naira(s.topUps.oneTime.feesKobo)} in fees`}
-            />
-            <Stat
-              label="To own account numbers"
-              value={naira(s.topUps.fixed.kobo)}
-              hint={`${count(s.topUps.fixed.count)} transfers, ${naira(s.topUps.fixed.feesKobo)} in fees`}
-            />
-            <Stat
               label="Sender name differed"
-              value={count(s.topUps.senderMismatch)}
-              tone={s.topUps.senderMismatch ? 'warn' : undefined}
-              hint="Worth a look for fraud"
+              value={count(s.payments.senderMismatch)}
+              tone={s.payments.senderMismatch ? 'warn' : undefined}
+              hint="Bank payments from someone else's account: worth a look for fraud"
             />
           </div>
         </Card>
@@ -205,28 +191,6 @@ export default async function MoneyPage({ searchParams }: { searchParams: Promis
           </div>
         </Card>
       </div>
-
-      <Card title="Customers' own account numbers">
-        <div className="grid grid-cols-2 gap-5 sm:grid-cols-4">
-          <Stat
-            label="In use"
-            value={count(s.fixedAccounts.active)}
-            hint={`${count(s.fixedAccounts.pending)} being issued`}
-          />
-          <Stat label={`Issued, last ${days} days`} value={count(s.fixedAccounts.issued)} />
-          <Stat
-            label={`Cost to issue, last ${days} days`}
-            value={naira(s.fixedAccounts.issueCostKobo)}
-            hint="The fee set on the provider, per account"
-          />
-          <Stat
-            label={`Couldn't be issued, last ${days} days`}
-            value={count(s.fixedAccounts.failed)}
-            tone={s.fixedAccounts.failed ? 'warn' : undefined}
-            hint="Usually a BVN that didn't match"
-          />
-        </div>
-      </Card>
     </div>
   );
 }

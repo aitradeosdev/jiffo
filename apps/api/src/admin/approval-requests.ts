@@ -27,7 +27,7 @@ import { MatchingPlacesAdminService, type MatchingChange } from './matching-plac
 import { maskPhone } from './masking';
 import { TeamService, type TeamChange } from './team.service';
 
-const ACCOUNT_LABEL = { customer_wallet: 'customer wallet', agent_available: 'agent balance' } as const;
+const ACCOUNT_LABEL = { agent_available: 'agent balance' } as const;
 const nameOf = (u: { firstName: string | null; lastName: string | null; phone: string }) =>
   [u.firstName, u.lastName].filter(Boolean).join(' ') || u.phone;
 const ref = (id: string) => id.slice(0, 8).toUpperCase();
@@ -85,7 +85,7 @@ export class ApprovalRequests implements OnModuleInit {
     );
   }
 
-  /** Every wallet adjustment and refund (D4). */
+  /** Every adjustment to an agent's balance (D4). */
   async adjustment(admin: AdminContext, input: AdjustmentInput) {
     const person = await this.money.checkAdjustment(input);
     const amount = formatNaira(input.amountKobo);

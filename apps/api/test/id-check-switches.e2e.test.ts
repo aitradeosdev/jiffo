@@ -13,10 +13,7 @@ import {
   boardRequest,
   checkAgentId,
   completeApplication,
-  createErrand,
   createTestApp,
-  errandBody,
-  fund,
   signed,
   signIn,
   uniqueDigits,
@@ -27,17 +24,17 @@ import {
 const HERE = { lat: 6.448, lng: 3.47 };
 
 /**
- * Switching the ID checks off and on, per country, separately for customers and agents (Settings, Identity).
- * Off for customers: they add money and request errands without one. Off for agents: they apply without one,
- * every application waits for a person, and there are no selfie checks, which compare with the face kept from
- * it. Switched back on, agents approved without one go back to their application to check their ID.
+ * Switching agents' ID check off and on, per country (Settings, Identity). Off: they apply without one, every
+ * application waits for a person, and there are no selfie checks, which compare with the face kept from it.
+ * Switched back on, agents approved without one go back to their application to check their ID. Customers
+ * never check theirs (customers-without-id-check).
  */
 describe('ID check switches', () => {
   let t: TestApp;
   let owner: Awaited<ReturnType<typeof adminAs>>;
   /** Decides agent applications. */
   let ops: Awaited<ReturnType<typeof adminAs>>;
-  let original: { settings: { identity: Record<string, unknown>; topUps: Record<string, unknown> } };
+  let original: { settings: { identity: Record<string, unknown> } };
 
   beforeAll(async () => {
     t = await createTestApp();
@@ -50,16 +47,15 @@ describe('ID check switches', () => {
   });
   afterAll(async () => {
     // Saved back as a new version: errands made here keep the version they were made under.
-    await save('topUps', original.settings.topUps);
     await identity(original.settings.identity);
     await t.close();
   });
 
-  /** Saves one part of Nigeria's settings with these changes, asked by one owner and approved by another. */
-  async function save(section: 'identity' | 'topUps', changes: Record<string, unknown>) {
+  /** Saves Nigeria's identity settings with these changes, asked by one owner and approved by another. */
+  async function identity(changes: Record<string, unknown>) {
     const now = (await request(t.http).get('/v1/admin/settings?country=NG').set(owner.headers).expect(200)).body;
     const settings = structuredClone(now.settings);
-    Object.assign(settings[section], changes);
+    Object.assign(settings.identity, changes);
     const saved = await approved(t, 'owner', (h) =>
       request(t.http)
         .post('/v1/admin/settings?country=NG')
@@ -68,7 +64,6 @@ describe('ID check switches', () => {
     );
     expect(saved.status, JSON.stringify(saved.body)).toBe(200);
   }
-  const identity = (changes: Record<string, unknown>) => save('identity', changes);
   /** Registers a push token for the person, and returns what was sent to it. */
   async function pushes(who: Person) {
     const token = `id-switch-push-${who.userId}`;
@@ -81,56 +76,6 @@ describe('ID check switches', () => {
       .put('/v1/agent/presence')
       .set(who.headers)
       .send({ online: on, ...HERE });
-
-  describe('customers', () => {
-    it('add money and request errands without an ID check while it is off, and none can be started', async () => {
-      await identity({ customerCheck: false });
-      const customer = await signIn(t, 'customer', { unverified: true });
-      const me = await request(t.http).get('/v1/me/identity').set(customer.headers).expect(200);
-      expect(me.body).toMatchObject({ required: false, status: 'none' });
-      const start = await request(t.http)
-        .post('/v1/me/identity')
-        .set(customer.headers)
-        .send({ consent: true, idType: 'nin', idNumber: `${uniqueDigits(7)}4567` });
-      expect(start.status).toBe(409);
-      expect(start.body.error.code).toBe('identity_check_off');
-      await fund(t, customer);
-      await createErrand(t, customer);
-    });
-
-    it('get an own account number only with a verified ID while it is off: one-time numbers instead', async () => {
-      await save('topUps', { oneTimeAccount: true, fixedAccount: true });
-      await identity({ customerCheck: false });
-      // The provider checks a BVN against the name sent, which only an ID check proves: without one, any
-      // name could be tried against a stranger's BVN.
-      const unchecked = await signIn(t, 'customer', { unverified: true });
-      await request(t.http).patch('/v1/me').set(unchecked.headers).send({ lastName: 'Okafor' }).expect(200);
-      const offer = (await request(t.http).get('/v1/wallet/top-up').set(unchecked.headers).expect(200)).body;
-      expect(offer).toMatchObject({ oneTimeAccount: true, fixedAccount: { available: false } });
-      const asked = await request(t.http)
-        .post('/v1/wallet/fixed-account')
-        .set(unchecked.headers)
-        .send({ bvn: '22212345678' });
-      expect(asked.status).toBe(409);
-      expect(asked.body.error.code).toBe('fixed_account_needs_id');
-      // One who checked their ID earlier keeps the option.
-      const checked = await signIn(t, 'customer');
-      expect((await request(t.http).get('/v1/wallet/top-up').set(checked.headers).expect(200)).body).toMatchObject({
-        fixedAccount: { available: true },
-      });
-    });
-
-    it('asks for the ID check again once it is switched back on', async () => {
-      await identity({ customerCheck: false });
-      const customer = await signIn(t, 'customer', { unverified: true });
-      await fund(t, customer);
-      await identity({ customerCheck: true });
-      expect((await request(t.http).get('/v1/me/identity').set(customer.headers).expect(200)).body.required).toBe(true);
-      const errand = await request(t.http).post('/v1/errands').set(customer.headers).send(errandBody());
-      expect(errand.status).toBe(403);
-      expect(errand.body.error.code).toBe('identity_required');
-    });
-  });
 
   describe('agents', () => {
     /** An agent named Tunde Bakare who sends an application with every step but the ID check. */

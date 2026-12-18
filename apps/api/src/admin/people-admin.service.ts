@@ -5,6 +5,7 @@ import {
   agentTierLabel,
   commissionBpsFor,
   holdsEarnings,
+  isWaiting,
   TERMINAL_STATES,
   type AgentTier,
 } from '@jiffo/shared';
@@ -20,6 +21,8 @@ import {
   errands,
   journalEntries,
   ledgerAccounts,
+  paymentCards,
+  payments,
   postings,
   sessions,
   users,
@@ -33,12 +36,12 @@ import { securityOf } from './approvals.service';
 import { RealtimeGateway } from '../realtime/realtime.gateway';
 import { flaggedErrand } from '../risk/flagged';
 import { ApplicationsAdminService } from './applications-admin.service';
-import { IdChecksAdminService } from './id-checks-admin.service';
 import { containing, cursorOf, exactTime, idPrefix, parseCursor, phoneDigits } from './list-helpers';
 import { RankingService } from '../matching/ranking.service';
 import { MatchingStatsService } from './matching-stats.service';
 import type { AdminContext } from './admin.types';
 import { StaffOversightService } from './staff-oversight.service';
+import { refundedKobo } from './money-admin.service';
 
 export const PEOPLE_ROLES = ['customer', 'agent'] as const;
 export type PeopleRole = (typeof PEOPLE_ROLES)[number];
@@ -60,7 +63,6 @@ export class PeopleAdminService {
     private readonly audit: AuditService,
     private readonly countries: CountriesService,
     private readonly applications: ApplicationsAdminService,
-    private readonly idChecks: IdChecksAdminService,
     private readonly realtime: RealtimeGateway,
     private readonly oversight: StaffOversightService,
     private readonly ranking: RankingService,
@@ -122,9 +124,11 @@ export class PeopleAdminService {
               and not ${flaggedErrand(sql`e.id`)})`,
         rating: sql<number | null>`(select round(avg(r.stars)::numeric, 1)::float from errand_ratings r
           where r.ratee_id = "users"."id" and r.rater_role = ${agent ? 'customer' : 'agent'})`,
-        balanceKobo: sql<number>`coalesce((select sum(a.balance)::bigint from ledger_accounts a
-          where a.owner_id = "users"."id"
-          and a.type in ${agent ? sql`('agent_available', 'agent_held')` : sql`('customer_wallet')`}), 0)`,
+        // Only agents keep money with Jiffo: customers pay by card or from their bank as they go.
+        balanceKobo: agent
+          ? sql<number | null>`coalesce((select sum(a.balance)::bigint from ledger_accounts a
+              where a.owner_id = "users"."id" and a.type in ('agent_available', 'agent_held')), 0)`
+          : sql<number | null>`null`,
       })
       .from(users)
       .leftJoin(agentProfiles, eq(agentProfiles.userId, users.id))
@@ -144,7 +148,7 @@ export class PeopleAdminService {
     return {
       people: page.map(({ cursorAt: _, tier, ...r }) => ({
         ...r,
-        balanceKobo: Number(r.balanceKobo),
+        balanceKobo: r.balanceKobo === null ? null : Number(r.balanceKobo),
         ...(agent ? { tier: tier ?? 'bronze' } : {}),
       })),
       next: rows.length > query.limit && last ? cursorOf(last) : null,
@@ -163,7 +167,7 @@ export class PeopleAdminService {
     );
   }
 
-  /** One person in full: both sides of their activity, their money, devices and payout account. */
+  /** One person in full: both sides of their activity, their money and payments, devices and payout account. */
   async detail(id: string) {
     const [user] = await this.db.select().from(users).where(eq(users.id, id));
     if (!user) throw notFound('person_not_found', 'Person not found');
@@ -178,10 +182,10 @@ export class PeopleAdminService {
       balances,
       recent,
       money,
+      paid,
       payout,
       live,
       tiers,
-      identity,
     ] = await Promise.all([
       this.db
         .select({
@@ -273,6 +277,33 @@ export class PeopleAdminService {
         .where(eq(ledgerAccounts.ownerId, id))
         .orderBy(desc(postings.id))
         .limit(20),
+      // What they paid, newest first: for errands and tips, and the small checks on cards they saved.
+      this.db
+        .select({
+          id: payments.id,
+          createdAt: payments.createdAt,
+          completedAt: payments.completedAt,
+          status: payments.status,
+          method: payments.method,
+          purpose: payments.purpose,
+          reference: payments.reference,
+          errandId: payments.errandId,
+          amountKobo: payments.amountKobo,
+          paidKobo: payments.paidKobo,
+          feesKobo: payments.feesKobo,
+          refundedKobo: refundedKobo(),
+          failureReason: payments.failureReason,
+          senderName: payments.senderName,
+          senderMismatch: payments.senderMismatch,
+          cardId: paymentCards.id,
+          cardBrand: paymentCards.brand,
+          cardLast4: paymentCards.last4,
+        })
+        .from(payments)
+        .leftJoin(paymentCards, eq(paymentCards.id, payments.cardId))
+        .where(eq(payments.userId, id))
+        .orderBy(desc(payments.createdAt), desc(payments.id))
+        .limit(10),
       // The account withdrawals go to, or one waiting for support if there is no other.
       liveAccounts(this.db, id).then(({ approved, pending }) => {
         const account = approved ?? pending;
@@ -280,7 +311,6 @@ export class PeopleAdminService {
       }),
       this.liveErrands(id),
       this.tierTerms(user.countryCode),
-      this.idChecks.detail(id),
     ]);
     const balance = (type: string) => Number(balances.find((b) => b.type === type)?.balance ?? 0);
     const isAgent = apps.some((a) => a.app === 'agent');
@@ -345,11 +375,13 @@ export class PeopleAdminService {
           }
         : null,
       customer: {
-        /** Their ID check: the provider's results and support's decision, never the ID or the selfie. */
-        identity,
-        walletKobo: balance('customer_wallet'),
         rating: avg('agent'),
         stats: asCustomer,
+        payments: paid.map(({ cardId, cardBrand, cardLast4, refundedKobo: back, ...r }) => ({
+          ...r,
+          refundedKobo: Number(back),
+          card: cardId ? { id: cardId, brand: cardBrand, last4: cardLast4 } : null,
+        })),
       },
       ratings,
       errands: recent,
@@ -453,12 +485,9 @@ export class PeopleAdminService {
   async reveal(admin: AdminContext, id: string) {
     const [person] = await this.db.select({ countryCode: users.countryCode }).from(users).where(eq(users.id, id));
     if (!person) throw notFound('person_not_found', 'Person not found');
-    const [application, identity] = await Promise.all([
-      this.applications.detail(id, true),
-      this.idChecks.detail(id, true),
-    ]);
+    const application = await this.applications.detail(id, true);
     // Nothing masked to show: no reveal to count or log.
-    if (!application && !identity) throw notFound('nothing_to_reveal', 'This person has no application or ID check');
+    if (!application) throw notFound('nothing_to_reveal', 'This person has no agent application');
     // The cap and the count are both the person's country's: each country sets its own (X10).
     const cap = (await securityOf(this.countries, person.countryCode)).dailyIdReveals;
     let refused = false;
@@ -505,7 +534,6 @@ export class PeopleAdminService {
             emergency: application.emergency,
           }
         : null,
-      identity: identity ? { legalName: identity.legalName, dateOfBirth: identity.dateOfBirth } : null,
     };
   }
 
@@ -520,7 +548,7 @@ export class PeopleAdminService {
         .from(errands)
         .where(and(or(eq(errands.customerId, id), eq(errands.agentId, id)), notInArray(errands.status, DONE_STATES)))
         .for('update');
-      const inProgress = live.filter((e) => e.status !== 'requested');
+      const inProgress = live.filter((e) => !isWaiting(e.status));
       if (inProgress.length) {
         throw conflict('has_live_errands', 'Settle their errands in progress first', {
           errandIds: inProgress.map((e) => e.id),

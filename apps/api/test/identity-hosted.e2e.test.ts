@@ -3,7 +3,7 @@ import { and, eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { SmileIdIdentityAdapter } from '../src/adapters/identity-providers';
-import { agentApplications, customerVerifications, providerSettings } from '../src/db/schema';
+import { agentApplications, providerSettings } from '../src/db/schema';
 import { ProvidersService } from '../src/providers/providers.service';
 import {
   adminAs,
@@ -232,19 +232,6 @@ describe("identity checks on the provider's own page", () => {
       .send({ consent: true, idType: 'nin', idNumber: uniqueNin(), bvn: '22212345678' })
       .expect(200);
     expect(again.body.provider).toBe('fake');
-
-    // A customer's check left running with Youverify ends as failed, so the app offers a new one.
-    const customer = await signIn(t, 'customer', { unverified: true });
-    await t.db.insert(customerVerifications).values({
-      userId: customer.userId,
-      status: 'checking',
-      provider: 'youverify',
-      reference: `cid-${uniqueNin()}`,
-      idType: 'nin',
-      updatedAt: new Date(Date.now() - 3_600_000),
-    });
-    const seen = await request(t.http).get('/v1/me/identity').set(customer.headers).expect(200);
-    expect(seen.body.status).toBe('failed');
 
     // Switching in the panel still works; the old row stays ignored (the migration deletes such rows).
     await switchProvider(t, 'identity', null);

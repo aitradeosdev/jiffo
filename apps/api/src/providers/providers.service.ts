@@ -84,7 +84,7 @@ export class ProvidersService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * A provider's adapter by name, for something started with it (a top-up, a transfer, an identity check)
+   * A provider's adapter by name, for something started with it (a payment, a transfer, an identity check)
    * even after admin switched to another. Null when that provider isn't set up any more.
    */
   named<C extends ProviderCategory>(category: C, name: string): Adapters[C] | null {
@@ -95,6 +95,15 @@ export class ProvidersService implements OnModuleInit, OnModuleDestroy {
     }
     if (this.env[category].name === name) return this.env[category];
     return this.fromSettings(category, name);
+  }
+
+  /**
+   * The providers of a category that can be asked now, by name: the environment's, and those whose saved
+   * settings work. Work left with one whose keys are gone waits for them without holding up the rest.
+   */
+  namesSetUp(category: ProviderCategory): string[] {
+    const saved = [...this.rows.values()].filter((r) => r.category === category).map((r) => r.provider);
+    return [...new Set([this.env[category].name, ...saved])].filter((name) => this.named(category, name) !== null);
   }
 
   /** The adapter made from a provider's saved settings, or null if they are missing or can't be read. */

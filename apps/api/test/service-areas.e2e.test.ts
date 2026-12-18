@@ -3,7 +3,7 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { FakeMapsAdapter } from '../src/adapters/maps';
 import { adminAudit, errands } from '../src/db/schema';
-import { adminAs, createTestApp, errandBody, fund, signIn, type Person, type TestApp } from './helpers';
+import { adminAs, createTestApp, errandBody, savedCard, signIn, type Person, type TestApp } from './helpers';
 
 /** A closed ring from [lng, lat] corners, as GeoJSON wants it. */
 const box = (west: number, south: number, east: number, north: number) => ({
@@ -52,7 +52,7 @@ describe('service areas', () => {
     t = await createTestApp();
     owner = await adminAs(t, 'owner');
     customer = await signIn(t, 'customer');
-    await fund(t, customer);
+    await savedCard(t, customer);
     const states = (await admin('get', '/states?country=NG').expect(200)).body as Array<{ id: string; code: string }>;
     oyo = states.find((s) => s.code === 'OY')!;
   });

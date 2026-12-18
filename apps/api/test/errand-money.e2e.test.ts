@@ -3,7 +3,6 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { decrypt } from '../src/common/crypto';
 import { errandEvents, errands } from '../src/db/schema';
-import { WalletService } from '../src/money/wallet.service';
 import {
   act,
   adminAs,
@@ -11,7 +10,8 @@ import {
   balanceOf,
   createErrand,
   createTestApp,
-  fund,
+  moneyProbes,
+  savedCard,
   LAGOS_STOPS,
   photo,
   signIn,
@@ -44,7 +44,7 @@ describe('the errand money path', () => {
     await t.close();
   });
 
-  const trialBalance = () => t.app.get(WalletService).trialBalance();
+  const { trialBalance, heldFor, refundsFor } = moneyProbes(() => t);
   const event = (who: Person, id: string, name: string, data: Record<string, unknown> = {}) =>
     request(t.http).post(`/v1/errands/${id}/events`).set(who.headers).send({ event: name, data });
   const errandRow = async (id: string) => (await t.db.select().from(errands).where(eq(errands.id, id)))[0]!;
@@ -65,7 +65,7 @@ describe('the errand money path', () => {
   }
   async function underway(overrides: Record<string, unknown> = {}) {
     const customer = await signIn(t, 'customer');
-    await fund(t, customer, 5_000_000);
+    await savedCard(t, customer);
     const agent = await signIn(t, 'agent');
     const errand = await createErrand(t, customer, overrides);
     await act(t, agent, errand.id, 'accept');
@@ -92,7 +92,8 @@ describe('the errand money path', () => {
         photo: await photo(t, agent, errand.id, 'dropoff_photo'),
       });
       expect(photoRes.status).toBe(409);
-      expect((await balanceOf(t, customer)).balanceKobo).toBe(5_000_000 - FEE - SERVICE);
+      expect(await heldFor(errand.id)).toEqual({ feeKobo: FEE + SERVICE, itemsKobo: 0 });
+      expect(await refundsFor(errand.id)).toEqual([]);
       expect((await balanceOf(t, agent)).heldKobo).toBe(0);
       // Each wrong entry is on the errand's record, without the digits tried.
       const events = await t.db.select().from(errandEvents).where(eq(errandEvents.errandId, errand.id));
@@ -227,7 +228,7 @@ describe('the errand money path', () => {
 
     it('takes no more than 5 counter-offers a minute on an errand', async () => {
       const customer = await signIn(t, 'customer');
-      await fund(t, customer, 5_000_000);
+      await savedCard(t, customer);
       const agent = await signIn(t, 'agent');
       const errand = await createErrand(t, customer);
       await act(t, agent, errand.id, 'accept');

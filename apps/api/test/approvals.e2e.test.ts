@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { TermiiMessagingAdapter } from '../src/adapters/messaging';
-import { adminApprovals, adminAudit, admins, errands, providerSettings, users } from '../src/db/schema';
+import { adminApprovals, adminAudit, admins, errands, ledgerAccounts, providerSettings, users } from '../src/db/schema';
 import { ProvidersService } from '../src/providers/providers.service';
 import {
   act,
@@ -12,7 +12,7 @@ import {
   balanceOf,
   createErrand,
   createTestApp,
-  fund,
+  savedCard,
   signIn,
   switchProvider,
   type Person,
@@ -30,12 +30,13 @@ describe('admin approvals', () => {
   let finance: Admin;
   let financeTwo: Admin;
   let owner: Admin;
-  let customer: Person;
+  /** An agent whose balance the adjustments go to: customers keep no money with Jiffo. */
+  let earner: Person;
 
-  const credit = (who: Admin, amountKobo = 25_000, personId = customer.userId) =>
+  const credit = (who: Admin, amountKobo = 25_000, personId = earner.userId) =>
     request(t.http).post('/v1/admin/money/adjustments').set(who.headers).send({
       personId,
-      account: 'customer_wallet',
+      account: 'agent_available',
       direction: 'credit',
       amountKobo,
       note: 'Goodwill for a late delivery',
@@ -72,20 +73,20 @@ describe('admin approvals', () => {
       adminAs(t, 'finance'),
       adminAs(t, 'owner'),
     ]);
-    customer = await signIn(t, 'customer');
+    earner = await signIn(t, 'agent');
   });
   afterEach(() => vi.restoreAllMocks());
   afterAll(() => t.close());
 
   it('holds a wallet adjustment until someone else with money access approves it', async () => {
-    const before = (await balanceOf(t, customer)).balanceKobo;
+    const before = (await balanceOf(t, earner)).availableKobo;
     const asked = await credit(finance).expect(202);
     expect(asked.body).toMatchObject({
       pending: true,
       approval: { kind: 'wallet_adjustment', status: 'pending', requestedBy: { id: finance.id } },
     });
-    expect(asked.body.approval.summary).toMatch(/^Credit ₦250 to .+'s customer wallet$/);
-    expect((await balanceOf(t, customer)).balanceKobo).toBe(before);
+    expect(asked.body.approval.summary).toMatch(/^Credit ₦250 to .+'s agent balance$/);
+    expect((await balanceOf(t, earner)).availableKobo).toBe(before);
 
     // Not the person who asked; not a role without money access.
     const own = await approve(asked.body.approval.id, finance);
@@ -94,7 +95,7 @@ describe('admin approvals', () => {
     for (const role of ['support', 'operations', 'verification'] as const) {
       expect((await approve(asked.body.approval.id, await adminAs(t, role))).status).toBe(403);
     }
-    expect((await balanceOf(t, customer)).balanceKobo).toBe(before);
+    expect((await balanceOf(t, earner)).availableKobo).toBe(before);
 
     // Another finance admin approves: it runs as the person who asked, with both in the audit log.
     const done = await approve(asked.body.approval.id, financeTwo).expect(200);
@@ -102,7 +103,7 @@ describe('admin approvals', () => {
       posted: true,
       approval: { status: 'approved', decidedBy: { id: financeTwo.id } },
     });
-    expect((await balanceOf(t, customer)).balanceKobo).toBe(before + 25_000);
+    expect((await balanceOf(t, earner)).availableKobo).toBe(before + 25_000);
     const [entry] = await t.db
       .select()
       .from(adminAudit)
@@ -113,18 +114,18 @@ describe('admin approvals', () => {
 
     // Decided once: approving again changes nothing.
     expect((await approve(asked.body.approval.id, owner)).status).toBe(409);
-    expect((await balanceOf(t, customer)).balanceKobo).toBe(before + 25_000);
+    expect((await balanceOf(t, earner)).availableKobo).toBe(before + 25_000);
   });
 
   it('runs a change once when two people approve it at the same moment', async () => {
-    const before = (await balanceOf(t, customer)).balanceKobo;
+    const before = (await balanceOf(t, earner)).availableKobo;
     const asked = await credit(finance).expect(202);
     const results = await Promise.all([
       approve(asked.body.approval.id, financeTwo),
       approve(asked.body.approval.id, owner),
     ]);
     expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
-    expect((await balanceOf(t, customer)).balanceKobo).toBe(before + 25_000);
+    expect((await balanceOf(t, earner)).availableKobo).toBe(before + 25_000);
   });
 
   it('refuses, in the database itself, a decision by the person who asked', async () => {
@@ -155,13 +156,13 @@ describe('admin approvals', () => {
         ),
       );
     try {
-      const before = (await balanceOf(t, customer)).balanceKobo;
+      const before = (await balanceOf(t, earner)).availableKobo;
       const done = await credit(solo).expect(200);
       expect(done.body).toMatchObject({
         posted: true,
         approval: { status: 'approved', selfApproved: true, decidedBy: { id: solo.id } },
       });
-      expect((await balanceOf(t, customer)).balanceKobo).toBe(before + 25_000);
+      expect((await balanceOf(t, earner)).availableKobo).toBe(before + 25_000);
     } finally {
       for (const o of others)
         await t.db.update(admins).set({ lastSignInAt: o.lastSignInAt }).where(eq(admins.id, o.id));
@@ -209,7 +210,7 @@ describe('admin approvals', () => {
   });
 
   it('lets the asker take a request back, and another admin turn it down, with nothing moved', async () => {
-    const before = (await balanceOf(t, customer)).balanceKobo;
+    const before = (await balanceOf(t, earner)).availableKobo;
     const one = await credit(finance).expect(202);
     expect(
       (await request(t.http).post(`/v1/admin/approvals/${one.body.approval.id}/cancel`).set(financeTwo.headers)).status,
@@ -228,7 +229,28 @@ describe('admin approvals', () => {
       decisionNote: 'Already refunded by bank transfer',
     });
     expect((await approve(two.body.approval.id, owner)).status).toBe(409);
-    expect((await balanceOf(t, customer)).balanceKobo).toBe(before);
+    expect((await balanceOf(t, earner)).availableKobo).toBe(before);
+  });
+
+  it('refuses, when approved, a wallet adjustment asked for before customers had no wallet', async () => {
+    // Saved before the change, for someone who uses both apps: only an agent's balance can move now.
+    const asked = await credit(finance).expect(202);
+    const { payload } = await rowOf(asked.body.approval.id);
+    await t.db
+      .update(adminApprovals)
+      .set({ payload: { ...payload, account: 'customer_wallet' } })
+      .where(eq(adminApprovals.id, asked.body.approval.id));
+    const before = (await balanceOf(t, earner)).availableKobo;
+    const refused = await approve(asked.body.approval.id, financeTwo);
+    expect(refused.status).toBe(422);
+    expect(refused.body.error.code).toBe('wrong_account');
+    expect(await rowOf(asked.body.approval.id)).toMatchObject({ status: 'failed' });
+    expect((await balanceOf(t, earner)).availableKobo).toBe(before);
+    const wallets = await t.db
+      .select({ balance: ledgerAccounts.balance })
+      .from(ledgerAccounts)
+      .where(and(eq(ledgerAccounts.ownerId, earner.userId), eq(ledgerAccounts.type, 'customer_wallet')));
+    expect(wallets.every((w) => w.balance === 0)).toBe(true);
   });
 
   it('lets a request lapse, and checks the asker is still allowed when it runs', async () => {
@@ -277,7 +299,7 @@ describe('admin approvals', () => {
     try {
       const agent = await signIn(t, 'agent');
       const buyer = await signIn(t, 'customer');
-      await fund(t, buyer, 3_000_000);
+      await savedCard(t, buyer);
       const ops = await adminAs(t, 'operations');
       const disputes = await adminAs(t, 'disputes');
       const disputed = async () => {
@@ -355,7 +377,7 @@ describe('admin approvals', () => {
       // An agent with one errand done (written directly: how it got done is tested elsewhere).
       const busy = await signIn(t, 'agent');
       const buyer = await signIn(t, 'customer');
-      await fund(t, buyer, 1_000_000);
+      await savedCard(t, buyer);
       const done = await createErrand(t, buyer);
       await t.db.update(errands).set({ agentId: busy.userId, status: 'completed' }).where(eq(errands.id, done.id));
       const asked = await request(t.http)

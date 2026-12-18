@@ -10,7 +10,7 @@ import {
   completeApplication,
   createErrand,
   createTestApp,
-  fund,
+  savedCard,
   signIn,
   uniqueNin,
   type Person,
@@ -24,7 +24,7 @@ describe('agent application', () => {
   beforeAll(async () => {
     t = await createTestApp();
     customer = await signIn(t, 'customer');
-    await fund(t, customer, 5_000_000);
+    await savedCard(t, customer);
   });
   afterAll(() => t.close());
 

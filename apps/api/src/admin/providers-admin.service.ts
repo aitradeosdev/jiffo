@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
-import { and, count, eq, gt, inArray, sql } from 'drizzle-orm';
+import { and, count, eq, inArray, sql } from 'drizzle-orm';
 import {
   PROVIDER_CATEGORIES,
   PROVIDER_CATEGORY_INFO,
@@ -13,11 +13,10 @@ import {
 } from '@jiffo/shared';
 import { APP_CONFIG, type AppConfig } from '../config/app-config';
 import { DB, type Db, type Tx } from '../db/database.module';
-import { admins, agentApplications, deposits, payouts, providerSettings } from '../db/schema';
+import { admins, agentApplications, payments, payouts, providerSettings, refunds } from '../db/schema';
 import { badRequest, conflict, notFound } from '../common/errors';
 import { BUILDERS, checkAdapter, hasBuilder } from '../providers/builders';
 import { ProvidersService, secretBinding } from '../providers/providers.service';
-import { DEPOSIT_RECHECK_DAYS } from '../money/deposits.service';
 import type { EmailAdapter } from '../adapters/email';
 import { AuditService } from './audit.service';
 import type { AdminContext } from './admin.types';
@@ -97,8 +96,6 @@ export class ProvidersAdminService {
             /** Identity providers: the IDs it checks with a selfie match, and how it takes a BVN. */
             idTypes: p.idTypes ? p.idTypes.map((t) => ID_TYPES[t].name) : null,
             bvnAlongside: p.bvnAlongside ?? null,
-            /** Payments providers: whether it issues customers their own account number, and what it needs for one. */
-            fixedAccounts: category === 'payments' ? (p.fixedAccounts ?? 'unsupported') : null,
             // A callback address with a token exists once the settings are saved.
             webhookUrl:
               p.webhookPath && (!p.webhookPath.includes('{token}') || row?.callbackToken)
@@ -414,7 +411,7 @@ export class ProvidersAdminService {
 
   /**
    * Deletes a provider's saved settings and keys. Not while it is switched on, nor while something it
-   * started (a top-up, a payout, an identity check) still needs it.
+   * started (a payment, a refund, a payout, an identity check) still needs it.
    */
   async remove(admin: AdminContext, category: ProviderCategory, provider: string) {
     const info = this.info(category, provider);
@@ -445,24 +442,23 @@ export class ProvidersAdminService {
   /** Things a provider started that still need it to finish. */
   private async stillNeeded(category: ProviderCategory, provider: string) {
     if (category === 'payments') {
-      const [[d], [p]] = await Promise.all([
+      const counts = await Promise.all([
+        // Payments it hasn't said are paid or not: the payments run closes one nobody paid within the hour.
         this.db
           .select({ n: count() })
-          .from(deposits)
-          // Top-ups still being checked: one never paid stops being asked about a week after it expired.
-          .where(
-            and(
-              eq(deposits.provider, provider),
-              eq(deposits.status, 'pending'),
-              gt(deposits.expiresAt, new Date(Date.now() - DEPOSIT_RECHECK_DAYS * 86_400_000)),
-            ),
-          ),
+          .from(payments)
+          .where(and(eq(payments.provider, provider), eq(payments.status, 'pending'))),
+        // Money on its way back to a customer, or out to an agent.
+        this.db
+          .select({ n: count() })
+          .from(refunds)
+          .where(and(eq(refunds.provider, provider), inArray(refunds.status, ['requested', 'pending']))),
         this.db
           .select({ n: count() })
           .from(payouts)
           .where(and(eq(payouts.provider, provider), inArray(payouts.status, ['requested', 'processing']))),
       ]);
-      return (d?.n ?? 0) + (p?.n ?? 0);
+      return counts.reduce((sum, [row]) => sum + (row?.n ?? 0), 0);
     }
     if (category === 'identity') {
       const [a] = await this.db

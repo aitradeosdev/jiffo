@@ -167,7 +167,34 @@ function noteFor(event: ErrandEvent, r: TransitionResult): Note | null {
       return {
         to: 'customer',
         title: 'Errand cancelled',
-        body: 'Jiffo support cancelled this errand before an agent took it. Nothing was charged.',
+        body: 'Jiffo support cancelled this errand before an agent took it. Anything you paid goes back to you.',
+      };
+    case 'payment_failed':
+      if (r.record.reason === 'needs_action') {
+        return {
+          to: 'customer',
+          title: 'Confirm your payment',
+          body: 'An agent is ready, but your bank wants you to confirm the payment. Pay in the app to get them.',
+        };
+      }
+      // Paid from the bank, and short of what the errand now costs.
+      if (r.record.reason === 'not_paid') {
+        return {
+          to: 'customer',
+          title: 'Pay the rest to get your agent',
+          body: "An agent is ready, but what you've paid doesn't cover the errand. Pay the rest in the app to get them.",
+        };
+      }
+      return {
+        to: 'customer',
+        title: 'Your card was declined',
+        body: "An agent is ready, but your card didn't go through. Pay with another card to get them.",
+      };
+    case 'payment_timeout':
+      return {
+        to: 'customer',
+        title: 'Errand closed',
+        body: "Your errand wasn't paid for in time, so we closed it. Send it again when you're ready.",
       };
     case 'pin_locked':
       return {
@@ -298,6 +325,29 @@ export class ErrandNotifier {
   }
 
   /**
+   * A payment toward the errand was recorded. The errand may be just as it was (a tip, part of what was asked, a
+   * change that no longer stands), so its customer's screen is told to look again for what it still waits on.
+   */
+  paymentRecorded(errandId: string, customerId: string) {
+    this.realtime.toUser(customerId, 'customer', 'errand.payment', { errandId });
+  }
+
+  /** The customer's tip reached the agent: paid by card or from the bank, and now recorded. */
+  async tipped(errandId: string, amountKobo: number) {
+    try {
+      const [errand] = await this.db.select({ agentId: errands.agentId }).from(errands).where(eq(errands.id, errandId));
+      if (!errand?.agentId) return;
+      await this.push.notifyUser(errand.agentId, 'agent', {
+        title: 'You got a tip',
+        body: `${formatNaira(amountKobo)} from your customer.`,
+        data: { type: 'wallet.tip', errandId },
+      });
+    } catch (error) {
+      this.logger.warn(`Tip push for ${errandId} failed: ${(error as Error).message}`);
+    }
+  }
+
+  /**
    * An agent is ready, but the wallet no longer covers the errand. Sent at most once per errand every
    * 10 minutes, however many agents try, and it never turns the agent's answer into a different error.
    */
@@ -312,9 +362,10 @@ export class ErrandNotifier {
         .from(errands)
         .where(eq(errands.id, errandId));
       if (!errand) return;
+      // Only an errand paid from a wallet of before: customers have no wallet to add money to now.
       await this.push.notifyUser(errand.customerId, 'customer', {
-        title: 'Top up to get your agent',
-        body: 'An agent wants to take your errand, but your wallet is short. Top up and they can accept.',
+        title: "Your wallet can't pay for your errand",
+        body: 'An agent wants to take it, but your wallet is short. Cancel it and send it again with a card or transfer.',
         data: { type: 'wallet.low', errandId },
       });
     } catch (error) {

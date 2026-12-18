@@ -25,9 +25,7 @@ export function RevealCard({ id }: { id: string }) {
     <Card title="Personal details">
       {shown ? (
         <dl className="divide-y divide-line">
-          {shown.identity ? row('Name on their ID', shown.identity.legalName ?? '—') : null}
-          {shown.identity ? row('Date of birth (ID check)', birth(shown.identity.dateOfBirth)) : null}
-          {shown.application ? row('Name on their ID (application)', shown.application.legalName ?? '—') : null}
+          {shown.application ? row('Name on their ID', shown.application.legalName ?? '—') : null}
           {shown.application ? row('Date of birth', birth(shown.application.dateOfBirth)) : null}
           {shown.application ? row('Home address', shown.application.address ?? '—') : null}
           {shown.application?.emergency

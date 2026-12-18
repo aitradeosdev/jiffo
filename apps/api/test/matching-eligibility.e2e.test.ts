@@ -9,7 +9,7 @@ import {
   approved,
   createErrand,
   createTestApp,
-  fund,
+  savedCard,
   LAGOS_STOPS,
   offerTo,
   signIn,
@@ -34,7 +34,7 @@ describe('who may get an errand', () => {
     owner = await adminAs(t, 'owner');
     original = (await request(t.http).get('/v1/admin/settings?country=NG').set(owner.headers).expect(200)).body;
     customer = await signIn(t, 'customer');
-    await fund(t, customer, 50_000_000);
+    await savedCard(t, customer);
     // Matching's starting values, which the other tests' settings relax.
     await matching(DEFAULT_MATCHING_SETTINGS);
   });
@@ -289,7 +289,7 @@ describe('who may get an errand', () => {
       await online(agent);
       await act(t, agent, (await createErrand(t, customer)).id, 'accept');
       const flagged = await signIn(t, 'customer');
-      await fund(t, flagged, 5_000_000);
+      await savedCard(t, flagged);
       await flag('pair_shared_phone', flagged.userId, agent.userId);
       const mine = await createErrand(t, customer);
       // Newer, so first at the same distance: urgent ones, and ones from a customer flagged with the agent.

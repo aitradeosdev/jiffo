@@ -25,6 +25,7 @@ import {
   AGENT_TIERS,
   APPROVAL_KINDS,
   APPROVAL_STATUSES,
+  PAY_WITH,
   RISK_FLAG_KINDS,
   RISK_FLAG_STATUSES,
   RISK_QUEUES,
@@ -711,6 +712,14 @@ export const errands = pgTable(
      */
     openedToEveryoneAt: timestamp('opened_to_everyone_at', { withTimezone: true }),
     itemAmountKobo: kobo('item_amount_kobo'),
+    /**
+     * How the customer pays for it: with a saved card, charged when an agent accepts and whenever the errand needs
+     * more (a higher price, the item amount, a tip); or from their bank (transfer, ussd), paid before it goes out,
+     * and for anything more when the customer is asked. `wallet`: from the customer wallet of before.
+     */
+    payWith: text('pay_with', { enum: PAY_WITH }).notNull(),
+    /** The card it is paid with. The customer can change it when a charge is turned down. */
+    cardId: uuid('card_id').references(() => paymentCards.id),
     scheduledFor: timestamp('scheduled_for', { withTimezone: true }),
     settingsVersion: integer('settings_version').notNull(),
     /** The agent's tier when they accepted. Commission and the earnings hold follow it, whatever admin changes later. */
@@ -966,6 +975,13 @@ export const LEDGER_ACCOUNT_TYPES = [
   'fee_escrow',
   'item_escrow',
   'payouts_in_transit',
+  /** Money owed back to customers through the payments provider, until it has reached them. */
+  'refunds_in_transit',
+  /**
+   * An errand paid by card: what the customer has paid toward it that isn't held in its escrows now, such as
+   * the fee kept while it waits for its next agent. Whatever is left when the errand ends goes back to the card.
+   */
+  'errand_paid',
   'platform_revenue',
   'provider_cash',
   'provider_fees',
@@ -1058,13 +1074,12 @@ export const deposits = pgTable(
       .notNull()
       .default('pending'),
     /**
-     * one_time: to an account number issued for this top-up, for its amount. fixed: a transfer into the
-     * customer's own fixed account, recorded when it arrives.
+     * one_time: to an account number issued for this top-up, for its amount. fixed: a transfer into a
+     * customer's own account number, from when customers had those.
      */
     method: text('method', { enum: ['one_time', 'fixed'] })
       .notNull()
       .default('one_time'),
-    fixedAccountId: uuid('fixed_account_id').references(() => fixedAccounts.id),
     amountKobo: kobo('amount_kobo').notNull(),
     accountNumber: text('account_number').notNull(),
     accountName: text('account_name').notNull(),
@@ -1093,12 +1108,11 @@ export const deposits = pgTable(
 );
 
 /**
- * A customer's own fixed account number at a payments provider: any transfer to it lands in their wallet.
- * One per provider; the customer's BVN and bank account, which providers ask for to issue one, are passed
- * on and never kept.
+ * A customer's saved card, charged again by its token (Paystack's authorization code, Flutterwave's card token).
+ * Saved from a small payment on the provider's own checkout, which is given straight back (CardsService).
  */
-export const fixedAccounts = pgTable(
-  'fixed_accounts',
+export const paymentCards = pgTable(
+  'payment_cards',
   {
     id: uuid('id').primaryKey().defaultRandom(),
     userId: uuid('user_id')
@@ -1107,34 +1121,193 @@ export const fixedAccounts = pgTable(
     countryCode: char('country_code', { length: 2 })
       .notNull()
       .references(() => countries.code),
+    /** The payments provider the token belongs to: only it can charge the card. */
     provider: text('provider').notNull(),
-    /** Our reference for this attempt at the provider: jva-<user id>-<attempt> (see fixedOwnerRef). */
-    ownerRef: text('owner_ref').notNull(),
-    /** The provider's own reference for the account (Paystack's customer code, Flutterwave's order_ref). */
-    providerRef: text('provider_ref'),
-    /** pending: the provider is still issuing it (identifying the customer). failed: it couldn't; they can try again. */
-    status: text('status', { enum: ['pending', 'active', 'failed'] }).notNull(),
-    accountNumber: text('account_number'),
-    accountName: text('account_name'),
-    bankName: text('bank_name'),
-    failureReason: text('failure_reason'),
-    /** Failed tries in a row, and when the last one was: a few a day are allowed, so BVNs can't be tested. */
-    failures: integer('failures').notNull().default(0),
-    lastFailureAt: timestamp('last_failure_at', { withTimezone: true }),
-    /** When this attempt was asked for: one the provider still hasn't settled after a week can be asked again. */
-    requestedAt: timestamp('requested_at', { withTimezone: true }).notNull().defaultNow(),
-    /** Set while one request asks the provider about it, so two never do at once. */
-    checkingUntil: timestamp('checking_until', { withTimezone: true }),
-    /** What the provider charged for issuing it, booked as a cost when it became active. */
-    issueFeeKobo: kobo('issue_fee_kobo').notNull().default(0),
-    activatedAt: timestamp('activated_at', { withTimezone: true }),
+    /** What charges the card again: a secret, encrypted at rest (fields.ts). Never sent to the apps. */
+    token: encrypted('payment_cards', 'token').notNull(),
+    /** The provider's mark for the card itself, so a customer saves each card once. */
+    fingerprint: text('fingerprint').notNull(),
+    /** Lower case: visa, mastercard, verve and so on. */
+    brand: text('brand').notNull(),
+    last4: text('last4').notNull(),
+    expMonth: integer('exp_month').notNull(),
+    expYear: integer('exp_year').notNull(),
+    bank: text('bank'),
+    /** The email the card was first paid with, which Paystack wants again on every charge. */
+    email: text('email').notNull(),
+    isDefault: boolean('is_default').notNull().default(false),
     createdAt: createdAt(),
-    updatedAt: updatedAt(),
+    removedAt: timestamp('removed_at', { withTimezone: true }),
   },
   (t) => [
-    uniqueIndex('fixed_accounts_user_provider_uq').on(t.userId, t.provider),
-    index('fixed_accounts_provider_ref_idx').on(t.provider, t.providerRef),
-    index('fixed_accounts_country_activated_idx').on(t.countryCode, t.activatedAt),
+    index('payment_cards_user_idx').on(t.userId, t.createdAt),
+    uniqueIndex('payment_cards_fingerprint_uq')
+      .on(t.userId, t.provider, t.fingerprint)
+      .where(sql`${t.removedAt} is null`),
+    // One default card at a time.
+    uniqueIndex('payment_cards_default_uq')
+      .on(t.userId)
+      .where(sql`${t.isDefault} and ${t.removedAt} is null`),
+  ],
+);
+
+export const PAYMENT_PURPOSES = ['card_check', 'errand', 'tip'] as const;
+export const PAYMENT_METHODS = ['checkout', 'card', 'transfer', 'ussd'] as const;
+
+/** What a customer paying from their bank is given: an account number to transfer to, or a code to dial. */
+export type BankInstructions =
+  | { method: 'transfer'; accountNumber: string; accountName: string; bankName: string }
+  | { method: 'ussd'; code: string; bankName: string };
+
+/** The errand changes a customer can pay for when they make them. */
+export const PAID_CHANGES = ['lock_item_amount', 'accept_offer', 'raise_fee'] as const;
+
+/**
+ * The change to an errand a payment was made for, as the customer asked for it: made once the money is in, if
+ * the errand is still as it was then (`version`).
+ */
+export interface PaymentIntent {
+  event: (typeof PAID_CHANGES)[number];
+  version: number;
+  data: Record<string, unknown>;
+}
+
+/**
+ * Money a customer pays through the payments provider, other than the wallet top-ups of before (deposits).
+ * card_check: the small payment on the provider's checkout that saves a card, given straight back.
+ * errand: paid toward an errand, kept with it (errand_paid) until its escrows take it; what is left at the end
+ * goes back. tip: a tip for the errand's agent.
+ */
+export const payments = pgTable(
+  'payments',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id),
+    countryCode: char('country_code', { length: 2 })
+      .notNull()
+      .references(() => countries.code),
+    /** The provider that took it: it is asked about the payment, and gives back any refund, even after a switch. */
+    provider: text('provider').notNull(),
+    reference: text('reference').notNull(),
+    /** The address the provider has for the customer: made from their id, and the same on every charge of a card. */
+    email: text('email').notNull(),
+    purpose: text('purpose', { enum: PAYMENT_PURPOSES }).notNull(),
+    /**
+     * checkout: on the provider's own page. card: a saved card charged by its token. transfer and ussd: from the
+     * customer's bank, to a one-time account number or by a code they dial, as `instructions` say.
+     */
+    method: text('method', { enum: PAYMENT_METHODS }).notNull(),
+    /** The errand it pays toward, or tips on. */
+    errandId: uuid('errand_id').references(() => errands.id),
+    status: text('status', { enum: ['pending', 'succeeded', 'failed'] })
+      .notNull()
+      .default('pending'),
+    amountKobo: kobo('amount_kobo').notNull(),
+    /** What the provider says arrived, and its fees. */
+    paidKobo: kobo('paid_kobo'),
+    feesKobo: kobo('fees_kobo'),
+    /** The provider's own id for the payment, which some providers' refunds need (Flutterwave's). */
+    providerPaymentId: text('provider_payment_id'),
+    /** The provider's page the customer pays on, or confirms a card charge on when their bank asks. */
+    checkoutUrl: text('checkout_url'),
+    /** Where the provider's checkout sends the customer back to: the app, from an allow-list. */
+    returnTo: text('return_to'),
+    /** The card saved from this payment, or the saved card it charged. */
+    cardId: uuid('card_id').references(() => paymentCards.id),
+    /**
+     * Why it didn't do what it was for: declined, not_paid, needs_action (a card charge the bank wanted the
+     * customer to confirm, with nobody there to), or replaced (by another charge for the errand); or, for a card
+     * check that went through, why no card was saved (not_reusable, too_many_cards).
+     */
+    failureReason: text('failure_reason'),
+    /** The app's key for the request, so a repeated tap starts one payment. */
+    requestKey: text('request_key'),
+    /** A USSD payment's bank, by the provider's code for it. */
+    bank: text('bank'),
+    /** Paid from the bank: what the customer was given to pay with. Null while it is being asked for. */
+    instructions: jsonb('instructions').$type<BankInstructions>(),
+    /** When the account number a transfer goes to stops taking money. */
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    /** The change to the errand it pays for, made once the money is in. */
+    intent: jsonb('intent').$type<PaymentIntent>(),
+    /** Paid from the bank: the account the money came from, as the provider names it. */
+    senderName: text('sender_name'),
+    senderBank: text('sender_bank'),
+    /** The sender's name isn't the customer's: a fraud signal (E6). */
+    senderMismatch: boolean('sender_mismatch').notNull().default(false),
+    /**
+     * When the provider's answer to this card charge was lost, so the payments run finds out how it went. Until
+     * then, a pending charge is on its way for whoever asked for it.
+     */
+    unansweredAt: timestamp('unanswered_at', { withTimezone: true }),
+    /**
+     * For a card charge made as an agent accepts: that agent. While it is on its way, another agent accepting is told
+     * the errand was taken, and this one that it is being paid.
+     */
+    acceptingAgentId: uuid('accepting_agent_id').references(() => users.id),
+    createdAt: createdAt(),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex('payments_reference_uq').on(t.reference),
+    uniqueIndex('payments_request_key_uq').on(t.userId, t.requestKey),
+    index('payments_user_idx').on(t.userId, t.createdAt),
+    index('payments_status_idx').on(t.status, t.createdAt),
+    index('payments_errand_idx').on(t.errandId, t.createdAt),
+    // One card charge at a time for an errand, so two agents accepting at once never charge it twice.
+    uniqueIndex('payments_errand_charge_uq')
+      .on(t.errandId)
+      .where(sql`${t.status} = 'pending' and ${t.method} = 'card'`),
+  ],
+);
+
+/** Money given back to a customer through the provider, from one of their payments, to wherever it came from. */
+export const refunds = pgTable(
+  'refunds',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    paymentId: uuid('payment_id')
+      .notNull()
+      .references(() => payments.id),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id),
+    countryCode: char('country_code', { length: 2 })
+      .notNull()
+      .references(() => countries.code),
+    /** The payment's provider: only it can give the money back. */
+    provider: text('provider').notNull(),
+    amountKobo: kobo('amount_kobo').notNull(),
+    /** Why it goes back: card_check for the payment that saved a card; errand for what an errand didn't use. */
+    reason: text('reason').notNull(),
+    /**
+     * requested: not yet with the provider. pending: the provider has it. processed: back with the customer.
+     * failed: the provider couldn't give it back, and finance takes it from there.
+     */
+    status: text('status', { enum: ['requested', 'pending', 'processed', 'failed'] })
+      .notNull()
+      .default('requested'),
+    providerRefundId: text('provider_refund_id'),
+    failureReason: text('failure_reason'),
+    /** Times it was handed to the provider. */
+    attempts: integer('attempts').notNull().default(0),
+    /** Set while one run is sending it, so two never send it at once. */
+    sendingUntil: timestamp('sending_until', { withTimezone: true }),
+    /** When the provider was last asked about it: one on its way for days is asked now and then, not every run. */
+    checkedAt: timestamp('checked_at', { withTimezone: true }),
+    createdAt: createdAt(),
+    sentAt: timestamp('sent_at', { withTimezone: true }),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+  },
+  (t) => [
+    index('refunds_payment_idx').on(t.paymentId),
+    // A refund at the provider is one of ours, once.
+    uniqueIndex('refunds_provider_refund_uq').on(t.provider, t.providerRefundId),
+    index('refunds_status_idx').on(t.status, t.createdAt),
+    index('refunds_user_idx').on(t.userId, t.createdAt),
+    check('refunds_amount_ck', sql`${t.amountKobo} > 0`),
   ],
 );
 
@@ -1320,7 +1493,8 @@ export const reconciliationRuns = pgTable('reconciliation_runs', {
   /** Money on its way out that the provider has already taken from its balance. */
   inTransitKobo: kobo('in_transit_kobo').notNull(),
   differenceKobo: kobo('difference_kobo').notNull(),
-  pendingDeposits: integer('pending_deposits').notNull(),
+  /** Payments not yet known to be paid or not when the check ran: money that may be on its way in. */
+  pendingPayments: integer('pending_payments').notNull().default(0),
   stuckPayouts: integer('stuck_payouts').notNull(),
   /**
    * The difference finance last accepted (at the latest cleared check), so a gap that was explained once
@@ -1693,55 +1867,6 @@ export const agentApplications = pgTable(
       .where(sql`${t.idFingerprint} is not null`),
     index('agent_applications_status_idx').on(t.countryCode, t.status),
     index('agent_applications_legal_name_ix').using('gin', t.legalNameIndex),
-  ],
-);
-
-/**
- * A customer's identity check, with the provider switched on in the panel. Customers add money and request
- * errands once verified. Like an agent's, it keeps only the result, the legal name, the date of birth and a
- * fingerprint of the ID; never the ID number, the document or the selfie.
- */
-export const customerVerifications = pgTable(
-  'customer_verifications',
-  {
-    userId: uuid('user_id')
-      .primaryKey()
-      .references(() => users.id),
-    /**
-     * checking: started, the result not back. verified: the customer can use everything. review: support
-     * decides. failed: the check didn't pass; the customer can try again. declined: support said no.
-     */
-    status: text('status', { enum: ['checking', 'verified', 'review', 'failed', 'declined'] }).notNull(),
-    provider: text('provider').notNull(),
-    reference: text('reference').notNull(),
-    /** No longer written. The app session a check was started from, for the pages Jiffo once served. */
-    sessionId: uuid('session_id'),
-    idType: text('id_type').notNull(),
-    /** The provider's overall answer, once back. */
-    outcome: text('outcome', { enum: ['passed', 'failed', 'review'] }),
-    checks: jsonb('checks').$type<Array<{ key: string; outcome: string; note?: string }>>().notNull().default([]),
-    /** The name and date of birth on the ID record, encrypted at rest (fields.ts). */
-    legalName: encrypted('customer_verifications', 'legal_name'),
-    /** Keyed hashes of the legal name's words, so support can search by name (fields.ts). */
-    legalNameIndex: text('legal_name_index').array(),
-    dateOfBirth: encrypted('customer_verifications', 'date_of_birth'),
-    /** As on agent applications: claimed once the ID is shown to be theirs, else waiting as pending. */
-    idFingerprint: text('id_fingerprint'),
-    pendingIdFingerprint: text('pending_id_fingerprint'),
-    checkedAt: timestamp('checked_at', { withTimezone: true }),
-    decidedAt: timestamp('decided_at', { withTimezone: true }),
-    decidedBy: uuid('decided_by'),
-    decisionNote: text('decision_note'),
-    createdAt: createdAt(),
-    updatedAt: updatedAt(),
-  },
-  (t) => [
-    uniqueIndex('customer_verifications_id_uq')
-      .on(t.idFingerprint)
-      .where(sql`${t.idFingerprint} is not null`),
-    uniqueIndex('customer_verifications_reference_uq').on(t.provider, t.reference),
-    index('customer_verifications_status_idx').on(t.status),
-    index('customer_verifications_legal_name_ix').using('gin', t.legalNameIndex),
   ],
 );
 

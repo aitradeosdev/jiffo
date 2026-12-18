@@ -4,7 +4,9 @@ import {
   canRevealPin,
   ERRAND_EVENTS,
   ERRAND_STATES,
+  isWaiting,
   nextState,
+  paidFromBank,
   TERMINAL_STATES,
   TransitionError,
   type Actor,
@@ -140,6 +142,40 @@ describe('unreachable customers', () => {
 
   it('lets admin step in at any point', () => {
     expect(nextState('unreachable', 'admin_intervene', ctx('admin'))).toBe('disputed');
+  });
+});
+
+describe('errands paid by card', () => {
+  it('takes an errand off the board while its card is turned down, and puts it back once paid', () => {
+    expect(run([['payment_failed', 'system']])).toBe('awaiting_payment');
+    expect(run([['payment_received', 'system']], 'awaiting_payment')).toBe('requested');
+    expect(run([['payment_timeout', 'system']], 'awaiting_payment')).toBe('expired');
+  });
+
+  it('lets only the customer cancel, or support close it, while it waits for payment', () => {
+    expect(allowedEvents('awaiting_payment', ctx('customer'))).toEqual(['cancel']);
+    expect(allowedEvents('awaiting_payment', ctx('agent'))).toEqual([]);
+    expect(nextState('awaiting_payment', 'admin_cancel', ctx('admin'))).toBe('cancelled');
+    expectError(() => nextState('awaiting_payment', 'accept', ctx('agent')), 'invalid_state');
+  });
+
+  it('counts an errand waiting for its payment as waiting, like one looking for an agent', () => {
+    expect(isWaiting('requested')).toBe(true);
+    expect(isWaiting('awaiting_payment')).toBe(true);
+    expect(isWaiting('accepted')).toBe(false);
+    expect(isWaiting('cancelled')).toBe(false);
+  });
+
+  it('takes payment before it goes out only from the bank, which nobody can charge again', () => {
+    expect(paidFromBank('transfer')).toBe(true);
+    expect(paidFromBank('ussd')).toBe(true);
+    expect(paidFromBank('card')).toBe(false);
+    expect(paidFromBank('wallet')).toBe(false);
+  });
+
+  it('leaves the payment events to the system', () => {
+    expectError(() => nextState('requested', 'payment_failed', ctx('agent')), 'not_allowed');
+    expectError(() => nextState('awaiting_payment', 'payment_received', ctx('customer')), 'not_allowed');
   });
 });
 

@@ -21,7 +21,9 @@ export type TimerEvent =
   /** A scheduled errand's agent should be online by now: remind one who isn't (docs/matching.md, M12). */
   | 'scheduled_reminder'
   /** A scheduled errand's agent still isn't online: take it back and send it as urgent (M12). */
-  | 'take_back';
+  | 'take_back'
+  /** An errand whose card was turned down still isn't paid for: closed. */
+  | 'payment_timeout';
 
 /**
  * A system event due later. It only applies if the errand is still exactly as it was when the timer

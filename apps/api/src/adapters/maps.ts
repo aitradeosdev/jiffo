@@ -56,6 +56,13 @@ export interface RouteEstimate {
   durationSeconds: number;
 }
 
+/** What to call a spot chosen on the map: the provider's nearest address to it. */
+export interface SpotAddress {
+  /** Short, for a list: the number and street, or the neighbourhood. */
+  name: string;
+  address: string;
+}
+
 /**
  * Address search, place details and route distance: Google Maps or Mapbox, chosen in the panel (Settings,
  * Providers). Keys stay on the server: the apps only ever talk to Jiffo.
@@ -94,6 +101,11 @@ export interface MapsAdapter {
    * when it finds none. The panel shows it on the provider's own map, as its terms ask.
    */
   locate(input: { query: string; countryCode: string; kind: 'state' | 'city' }): Promise<Located | null>;
+  /**
+   * The address at a spot chosen on the map, to call it by: the provider's most exact one there, or null when it has
+   * none smaller than a state. Fails, saying why for the log, when the provider does: the caller still has the spot.
+   */
+  reverse(spot: LatLng): Promise<SpotAddress | null>;
   /** Driving distance through the points in order. */
   route(points: LatLng[]): Promise<RouteEstimate>;
   /**
@@ -121,6 +133,24 @@ export function estimateRoute(points: LatLng[]): RouteEstimate {
   return { distanceMeters, durationSeconds: Math.round(distanceMeters / (20_000 / 3600)) };
 }
 
+/** A coordinate to 6 decimals (about 10 cm), as short as it goes, for a provider's address. */
+const coord = (n: number) => String(Number(n.toFixed(6)));
+
+/**
+ * How long finding a spot's address may take. It only names the spot, which the person is waiting to confirm: past
+ * this, the spot goes by its coordinates.
+ */
+const REVERSE_TIMEOUT_MS = 5_000;
+
+/** What to call a spot from its address: the first part, with a house number written apart kept with its street. */
+function spotName(address: string) {
+  const [first = address, second] = address
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean);
+  return /^\d+[a-z]?$/i.test(first) && second ? `${first} ${second}` : first;
+}
+
 /** Google's types for each kind the panel finds: a state, or a town or part of one. */
 const GOOGLE_LOCATE_TYPES = {
   state: new Set(['administrative_area_level_1']),
@@ -136,7 +166,13 @@ const GOOGLE_LOCATE_TYPES = {
   ]),
 } as const;
 
-/** Google Places API (New) for search and details, Routes API for distance. */
+/** Google's kinds of result too wide to call a spot by, or no place at all (a bare plus code). */
+const GOOGLE_NOT_A_SPOT = new Set(['plus_code', 'postal_code', 'administrative_area_level_1', 'country']);
+
+/**
+ * Google Places API (New) for search and details, the Geocoding API for the address at a spot, Routes API for
+ * distance.
+ */
 export class GoogleMapsAdapter implements MapsAdapter {
   readonly name = 'google';
   readonly drawn: DrawnMap;
@@ -292,6 +328,41 @@ export class GoogleMapsAdapter implements MapsAdapter {
     };
   }
 
+  /**
+   * The Geocoding API's most exact result that names somewhere smaller than a state. It takes its key only in the
+   * address, so no error here quotes the address: each says why, in Google's words, for the log.
+   */
+  async reverse(spot: LatLng) {
+    const query = new URLSearchParams({ latlng: `${coord(spot.lat)},${coord(spot.lng)}`, language: 'en' });
+    query.set('key', this.apiKey);
+    let res: Response;
+    try {
+      res = await this.fetchImpl(`https://maps.googleapis.com/maps/api/geocode/json?${query}`, {
+        signal: AbortSignal.timeout(REVERSE_TIMEOUT_MS),
+      });
+    } catch {
+      throw new Error('Google could not be reached');
+    }
+    const body = (await res.json().catch(() => null)) as {
+      status?: string;
+      error_message?: string;
+      results?: Array<{ types?: string[]; formatted_address?: string }>;
+    } | null;
+    if (!res.ok) throw new Error(`Google answered ${res.status}: ${body?.error_message ?? 'no details'}`);
+    if (!body) throw new Error('Google sent no addresses');
+    if (body.status === 'ZERO_RESULTS') return null;
+    // A refused key or a used-up quota comes back as 200, with a status of Google's own.
+    if (body.status !== 'OK') {
+      throw new Error(`Google answered ${body.status ?? 'without a status'}: ${body.error_message ?? 'no details'}`);
+    }
+    const found = (body.results ?? []).find(
+      (r) => !!r.formatted_address?.trim() && !(r.types ?? []).some((t) => GOOGLE_NOT_A_SPOT.has(t)),
+    );
+    if (!found) return null;
+    const address = found.formatted_address!.trim();
+    return { name: spotName(address), address };
+  }
+
   async route(points: LatLng[]) {
     if (points.length < 2) return { distanceMeters: 0, durationSeconds: 0 };
     const waypoint = (p: LatLng) => ({ location: { latLng: { latitude: p.lat, longitude: p.lng } } });
@@ -392,6 +463,8 @@ const MAPBOX_TRAFFIC_MATRIX_POINTS = 10;
 const MAPBOX_TYPES = 'poi,address,street,block,neighborhood,locality,district,place,city';
 /** What Mapbox's geocoding looks for, for each kind the panel finds: a state, or a town or part of one. */
 const MAPBOX_LOCATE_TYPES = { state: 'region', city: 'place,locality,district,neighborhood' } as const;
+/** What Mapbox's geocoding looks for at a spot: nothing as wide as a postcode, a state or the country. */
+const MAPBOX_SPOT_TYPES = 'address,street,neighborhood,locality,place,district';
 /** Suggestions that are searches of their own rather than places, which retrieve gives no position for. */
 const MAPBOX_NOT_PLACES = new Set(['category', 'brand', 'query']);
 /** providerFetch's own words for a redirect, which say where it pointed and never quote the address called. */
@@ -564,11 +637,41 @@ export class MapboxMapsAdapter implements MapsAdapter {
     };
   }
 
+  /**
+   * Mapbox's geocoding, whose features come most exact first. Failures say why, for the log, and never quote the
+   * address called, which holds the token.
+   */
+  async reverse(spot: LatLng) {
+    let res: Response;
+    try {
+      res = await this.fetchImpl(
+        this.url('/search/geocode/v6/reverse', {
+          longitude: coord(spot.lng),
+          latitude: coord(spot.lat),
+          types: MAPBOX_SPOT_TYPES,
+          language: 'en',
+        }),
+        { signal: AbortSignal.timeout(REVERSE_TIMEOUT_MS) },
+      );
+    } catch {
+      throw new Error('Mapbox could not be reached');
+    }
+    const body = (await res.json().catch(() => null)) as {
+      message?: string;
+      features?: Array<{ properties?: { name?: string; place_formatted?: string; full_address?: string } }>;
+    } | null;
+    if (!res.ok) throw new Error(`Mapbox answered ${res.status}: ${body?.message ?? 'no details'}`);
+    if (!body) throw new Error('Mapbox sent no addresses');
+    const p = body.features?.[0]?.properties;
+    const address = (p?.full_address ?? [p?.name, p?.place_formatted].filter(Boolean).join(', ')).trim();
+    if (!address) return null;
+    return { name: p?.name?.trim() || spotName(address), address };
+  }
+
   async route(points: LatLng[]) {
     if (points.length < 2) return { distanceMeters: 0, durationSeconds: 0 };
     if (points.length > MAPBOX_MAX_POINTS) return estimateRoute(points);
-    // Longitude first, to 6 decimals (about 10 cm), which keeps the address short.
-    const coord = (n: number) => String(Number(n.toFixed(6)));
+    // Longitude first, which Mapbox takes.
     const path = points.map((p) => `${coord(p.lng)},${coord(p.lat)}`).join(';');
     try {
       const body = await this.call<{ code?: string; routes?: Array<{ distance?: number; duration?: number }> }>(
@@ -608,10 +711,10 @@ export class MapboxMapsAdapter implements MapsAdapter {
   }
 
   async travelTimes(origins: LatLng[], destination: LatLng) {
-    const coord = (p: LatLng) => `${Number(p.lng.toFixed(6))},${Number(p.lat.toFixed(6))}`;
+    const lngLat = (p: LatLng) => `${coord(p.lng)},${coord(p.lat)}`;
     const parts = await Promise.all(
       inParts(origins, MAPBOX_TRAFFIC_MATRIX_POINTS - 1).map(async (part) => {
-        const path = [...part, destination].map(coord).join(';');
+        const path = [...part, destination].map(lngLat).join(';');
         const body = await this.matrix(
           this.url(`/directions-matrix/v1/mapbox/driving-traffic/${path}`, {
             sources: part.map((_, i) => i).join(';'),
@@ -718,6 +821,14 @@ export class FakeMapsAdapter implements MapsAdapter {
       (p) => words.length && words.every((w) => `${p.name} ${p.address} ${p.region}`.toLowerCase().includes(w)),
     );
     return found ? { name: found.name, lat: found.lat, lng: found.lng, bounds: null } : null;
+  }
+
+  /** A place the stand-in knows within 150 m of the spot. */
+  async reverse(spot: LatLng) {
+    const nearest = FAKE_PLACES.map((p) => ({ p, meters: haversineMeters(spot, p) }))
+      .filter((n) => n.meters <= 150)
+      .sort((a, b) => a.meters - b.meters)[0];
+    return nearest ? { name: nearest.p.name, address: nearest.p.address } : null;
   }
 
   async route(points: LatLng[]) {

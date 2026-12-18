@@ -12,7 +12,7 @@ const tab = (title: string, icon: IconName) => ({
   ),
 });
 
-/** Customer: Home, Errands, Wallet, Account. Agent: Home, Earnings, Errands, Account. */
+/** Customer: Home, Errands, Account. Agent: Home, Earnings, Errands, Account. Customers have no wallet. */
 export default function TabsLayout() {
   const c = useColors();
   const insets = useSafeAreaInsets();
@@ -29,9 +29,8 @@ export default function TabsLayout() {
     >
       <Tabs.Screen name="home" options={tab('Home', 'home')} />
       {/* The prototype puts Earnings second in the agent app and Errands second in the customer app. */}
-      {agent ? <Tabs.Screen name="wallet" options={tab('Earnings', 'chart')} /> : null}
+      <Tabs.Screen name="wallet" options={agent ? tab('Earnings', 'chart') : { href: null }} />
       <Tabs.Screen name="errands" options={tab('Errands', 'history')} />
-      {agent ? null : <Tabs.Screen name="wallet" options={tab('Wallet', 'wallet')} />}
       <Tabs.Screen name="account" options={tab('Account', 'user')} />
     </Tabs>
   );

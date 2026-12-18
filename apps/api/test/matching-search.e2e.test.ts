@@ -11,7 +11,7 @@ import {
   approved,
   createErrand,
   createTestApp,
-  fund,
+  savedCard,
   signIn,
   type Person,
   type TestApp,
@@ -51,7 +51,7 @@ describe('the search steps', () => {
     original = (await request(t.http).get('/v1/admin/settings?country=NG').set(owner.headers).expect(200)).body;
     await matching({ ...DEFAULT_MATCHING_SETTINGS, searchStepsKm: [1, 2, 3], offersPerStep: 1 });
     customer = await signIn(t, 'customer');
-    await fund(t, customer, 100_000_000);
+    await savedCard(t, customer);
     await request(t.http)
       .put('/v1/devices/current/push-token')
       .set(customer.headers)
@@ -243,5 +243,31 @@ describe('the search steps', () => {
     await act(t, customer, raised.id, 'raise_fee', { amountKobo: 300_000 });
     await t.timers.fireWhere((job) => job.event === 'raise_prompt' && job.errandId === raised.id);
     expect(prompts()).toHaveLength(before + 1);
+  });
+
+  it("tells the customer's app when it asks about raising the fee, as the prompt does", async () => {
+    const timers = (await request(t.http).get('/v1/admin/settings?country=NG').set(owner.headers).expect(200)).body
+      .settings.timers;
+    const viewOf = async (errandId: string) =>
+      (await request(t.http).get(`/v1/errands/${errandId}`).set(customer.headers).expect(200)).body;
+    const promptAt = async (errandId: string) => (await viewOf(errandId)).raisePromptAt;
+    /** How long after it was sent the customer is asked. */
+    const askedAfter = async (errandId: string) => {
+      const view = await viewOf(errandId);
+      return Date.parse(view.raisePromptAt) - Date.parse(view.createdAt);
+    };
+
+    const waiting = await urgent();
+    expect(await askedAfter(waiting.id)).toBe(timers.raisePricePromptMinutes * 60_000);
+    const board = await createErrand(t, customer);
+    expect(await askedAfter(board.id)).toBe(timers.boardRaisePromptMinutes * 60_000);
+    // Raised already, or for later: never asked.
+    await act(t, customer, waiting.id, 'raise_fee', { amountKobo: 300_000 });
+    expect(await promptAt(waiting.id)).toBeNull();
+    const later = await createErrand(t, customer, { scheduledFor: new Date(Date.now() + 3 * 3_600_000).toISOString() });
+    expect(await promptAt(later.id)).toBeNull();
+    // Only its customer is told.
+    const other = await signIn(t, 'customer');
+    await request(t.http).get(`/v1/errands/${board.id}`).set(other.headers).expect(404);
   });
 });

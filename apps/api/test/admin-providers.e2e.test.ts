@@ -5,15 +5,16 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { GoogleMapsAdapter, MapboxMapsAdapter } from '../src/adapters/maps';
 import { TermiiMessagingAdapter } from '../src/adapters/messaging';
 import { FlutterwavePaymentsAdapter, PaystackPaymentsAdapter } from '../src/adapters/payments';
-import { adminAudit, deposits, payoutAccounts, payouts, providerSettings } from '../src/db/schema';
+import { adminAudit, payments, payoutAccounts, payouts, providerSettings, refunds } from '../src/db/schema';
 import { ProvidersService } from '../src/providers/providers.service';
 import { SecretBox } from '../src/providers/secret-box';
 import {
   adminAs,
   approved,
-  balanceOf,
+  createErrand,
   createTestApp,
   deliverWebhook,
+  moneyProbes,
   randomPhone,
   signIn,
   type TestApp,
@@ -39,6 +40,22 @@ describe('admin: providers', () => {
     await t.app.get(ProvidersService).reload();
     await t.close();
   });
+  const { paidFor } = moneyProbes(() => t);
+  /** What an errand with the usual fee pays before it goes out, when paid from the bank: the fee and service fee. */
+  const PAID = 275_000;
+  /** A customer's errand to be paid by transfer, and the reference of the account number opened for it. */
+  async function transferErrand() {
+    const customer = await signIn(t, 'customer');
+    const errand = await createErrand(t, customer, { payWith: 'transfer' });
+    const asked = await request(t.http)
+      .post(`/v1/errands/${errand.id}/pay`)
+      .set(customer.headers)
+      .send({ method: 'transfer' })
+      .expect(200);
+    return { customer, errand, payment: asked.body.payment as { reference: string; transfer: Record<string, string> } };
+  }
+  const statusOf = async (customer: { headers: Record<string, string> }, errandId: string) =>
+    (await request(t.http).get(`/v1/errands/${errandId}`).set(customer.headers).expect(200)).body.status as string;
 
   it('keeps keys encrypted, shows only their last characters, and audits which fields changed', async () => {
     await api('put', '/sms/termii').send(termii).expect(200);
@@ -266,14 +283,9 @@ describe('admin: providers', () => {
     expect(() => new SecretBox('cd'.repeat(32)).open(sealed, 'provider:sms:termii')).toThrow();
   });
 
-  it('finishes top-ups with the provider that started them, and pays out through the one switched on', async () => {
-    // A top-up started with the development bank, then Paystack is switched on.
-    const customer = await signIn(t, 'customer');
-    const started = await request(t.http)
-      .post('/v1/wallet/deposits')
-      .set(customer.headers)
-      .send({ amountKobo: 500_000 })
-      .expect(201);
+  it('finishes payments with the provider that started them, and pays out through the one switched on', async () => {
+    // An errand paid by transfer into an account number the development bank opened, then Paystack is switched on.
+    const { customer, errand, payment } = await transferErrand();
     const agent = await signIn(t, 'agent');
     await request(t.http).patch('/v1/me').set(agent.headers).send({ lastName: 'Bakare' }).expect(200);
     t.payments.accounts.set('058:0222333444', 'TUNDE BAKARE');
@@ -297,11 +309,11 @@ describe('admin: providers', () => {
     await api('post', '/payments/paystack/test').expect(200);
     await switchProvider(t, 'payments', 'paystack');
 
-    const verify = vi.spyOn(PaystackPaymentsAdapter.prototype, 'verifyDeposit');
-    const [deposit] = await t.db.select().from(deposits).where(eq(deposits.id, started.body.id));
-    await deliverWebhook(t, t.payments.pay(deposit!.reference)).expect(200);
+    const verify = vi.spyOn(PaystackPaymentsAdapter.prototype, 'verifyPayment');
+    await deliverWebhook(t, t.payments.pay(payment.reference)).expect(200);
     expect(verify).not.toHaveBeenCalled();
-    expect((await balanceOf(t, customer)).balanceKobo).toBe(500_000);
+    expect(await paidFor(errand.id)).toBe(PAID);
+    expect(await statusOf(customer, errand.id)).toBe('requested');
 
     const recipient = vi
       .spyOn(PaystackPaymentsAdapter.prototype, 'createRecipient')
@@ -325,19 +337,40 @@ describe('admin: providers', () => {
     await switchProvider(t, 'payments', null);
     expect((await api('delete', '/payments/paystack')).body.error.code).toBe('provider_in_use');
     await t.db.update(payouts).set({ status: 'failed' }).where(eq(payouts.id, payout!.id));
-    // A top-up never paid, long past being checked, doesn't keep Paystack's keys.
-    await t.db.insert(deposits).values({
-      ...deposit!,
-      id: undefined,
-      reference: `stale-${crypto.randomUUID()}`,
-      provider: 'paystack',
-      status: 'pending',
-      expiresAt: new Date(Date.now() - 30 * 86_400_000),
-    });
+    // Nor while a payment it took isn't settled either way, or money is on its way back through it.
+    const [paid] = await t.db.select().from(payments).where(eq(payments.reference, payment.reference));
+    const [open] = await t.db
+      .insert(payments)
+      .values({
+        ...paid!,
+        id: undefined,
+        reference: `open-${randomUUID()}`,
+        requestKey: null,
+        provider: 'paystack',
+        status: 'pending',
+        completedAt: null,
+      })
+      .returning();
+    expect((await api('delete', '/payments/paystack')).body.error.code).toBe('provider_in_use');
+    await t.db.update(payments).set({ status: 'failed', completedAt: new Date() }).where(eq(payments.id, open!.id));
+    const [back] = await t.db
+      .insert(refunds)
+      .values({
+        paymentId: open!.id,
+        userId: customer.userId,
+        countryCode: 'NG',
+        provider: 'paystack',
+        amountKobo: 10_000,
+        reason: 'errand',
+        status: 'pending',
+      })
+      .returning();
+    expect((await api('delete', '/payments/paystack')).body.error.code).toBe('provider_in_use');
+    await t.db.update(refunds).set({ status: 'processed', completedAt: new Date() }).where(eq(refunds.id, back!.id));
     await api('delete', '/payments/paystack').expect(200);
   });
 
-  it('takes a Flutterwave top-up from its webhook, checked with the secret hash', async () => {
+  it('takes a Flutterwave payment for an errand from its webhook, checked with the secret hash', async () => {
     await api('put', '/payments/flutterwave')
       .send({ config: { businessName: 'Jiffo' }, secrets: { secretKey: 'FLWSECK_TEST-x', secretHash: 'hash-abc-123' } })
       .expect(200);
@@ -351,17 +384,12 @@ describe('admin: providers', () => {
       bankName: 'WEMA BANK',
       expiresAt: new Date(Date.now() + 1_800_000),
     });
-    const customer = await signIn(t, 'customer');
-    const started = await request(t.http)
-      .post('/v1/wallet/deposits')
-      .set(customer.headers)
-      .send({ amountKobo: 250_000 })
-      .expect(201);
-    expect(started.body).toMatchObject({ accountNumber: '7824822527', bankName: 'WEMA BANK' });
-    const [deposit] = await t.db.select().from(deposits).where(eq(deposits.id, started.body.id));
-    expect(deposit!.provider).toBe('flutterwave');
+    const { customer, errand, payment } = await transferErrand();
+    expect(payment.transfer).toMatchObject({ accountNumber: '7824822527', bankName: 'WEMA BANK' });
+    const [row] = await t.db.select().from(payments).where(eq(payments.reference, payment.reference));
+    expect(row!.provider).toBe('flutterwave');
 
-    const verify = vi.spyOn(FlutterwavePaymentsAdapter.prototype, 'verifyDeposit');
+    const verify = vi.spyOn(FlutterwavePaymentsAdapter.prototype, 'verifyPayment');
     // The webhook can arrive before the API shows the payment: answered as not done, so it comes again.
     verify.mockResolvedValueOnce({
       status: 'pending',
@@ -370,16 +398,20 @@ describe('admin: providers', () => {
       currency: 'NGN',
       senderName: null,
       senderBank: null,
+      providerId: null,
+      card: null,
     });
     verify.mockResolvedValue({
       status: 'success',
-      amountKobo: 250_000,
+      amountKobo: PAID,
       feesKobo: 3_500,
       currency: 'NGN',
       senderName: null,
       senderBank: null,
+      providerId: '288200108',
+      card: null,
     });
-    const hook = JSON.stringify({ event: 'charge.completed', data: { id: 99, tx_ref: deposit!.reference } });
+    const hook = JSON.stringify({ event: 'charge.completed', data: { id: 99, tx_ref: payment.reference } });
     const send = (hash: string) =>
       request(t.http)
         .post('/v1/webhooks/flutterwave')
@@ -388,9 +420,10 @@ describe('admin: providers', () => {
         .send(hook);
     await send('wrong').expect(401);
     await send('hash-abc-123').expect(500);
-    expect((await balanceOf(t, customer)).balanceKobo).toBe(0);
+    expect(await paidFor(errand.id)).toBe(0);
     await send('hash-abc-123').expect(200);
-    expect((await balanceOf(t, customer)).balanceKobo).toBe(250_000);
+    expect(await paidFor(errand.id)).toBe(PAID);
+    expect(await statusOf(customer, errand.id)).toBe('requested');
     await switchProvider(t, 'payments', null);
   });
 });

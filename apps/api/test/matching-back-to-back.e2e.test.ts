@@ -11,7 +11,7 @@ import {
   approved,
   createErrand,
   createTestApp,
-  fund,
+  savedCard,
   photo,
   signIn,
   type Person,
@@ -70,7 +70,7 @@ describe('back-to-back offers', () => {
     // As the other test files have it: agents moved across the city in an instant aren't held for faked GPS.
     await matching({ ...DEFAULT_MATCHING_SETTINGS, fakeGpsHoldHours: 0 });
     customer = await signIn(t, 'customer');
-    await fund(t, customer, 100_000_000);
+    await savedCard(t, customer);
     const admin = (path: string, body: object, method: 'post' | 'patch' = 'post') =>
       request(t.http)[method](`/v1/admin${path}`).set(owner.headers).send(body);
     const states = (await request(t.http).get('/v1/admin/states?country=NG').set(owner.headers).expect(200))

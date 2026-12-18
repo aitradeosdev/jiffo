@@ -2,17 +2,18 @@ import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { deposits, earningHolds, ledgerAccounts, payouts } from '../src/db/schema';
-import { WalletService } from '../src/money/wallet.service';
+import { earningHolds, ledgerAccounts, payouts } from '../src/db/schema';
 import { LedgerService } from '../src/money/ledger.service';
 import {
   act,
   balanceOf,
   createErrand,
   createTestApp,
+  errandBody,
+  moneyProbes,
   photo,
   deliverWebhook,
-  fund,
+  savedCard,
   signIn,
   type Person,
   type TestApp,
@@ -27,19 +28,16 @@ const COMMISSION = 37_500;
 
 describe('money', () => {
   let t: TestApp;
-  let customer: Person;
   let agent: Person;
 
   beforeAll(async () => {
     t = await createTestApp();
-    [customer, agent] = await Promise.all([signIn(t, 'customer'), signIn(t, 'agent')]);
+    agent = await signIn(t, 'agent');
   });
   afterAll(() => t.close());
 
-  const trialBalance = () => t.app.get(WalletService).trialBalance();
+  const { trialBalance, paymentsFor, refundsFor, paidFor, heldFor } = moneyProbes(() => t);
   const revenue = () => t.app.get(LedgerService).balance(t.db, { type: 'platform_revenue' }, 'NG');
-  const referenceOf = async (depositId: string) =>
-    (await t.db.select().from(deposits).where(eq(deposits.id, depositId)))[0]!.reference;
   const runToDelivered = async (id: string) => {
     await act(t, agent, id, 'accept');
     await act(t, agent, id, 'start');
@@ -47,190 +45,34 @@ describe('money', () => {
   const pin = async (person: Person, id: string) =>
     (await request(t.http).get(`/v1/errands/${id}/pin`).set(person.headers).expect(200)).body.pin as string;
 
-  describe('deposits', () => {
-    it('gives a one-time account number and credits the wallet once the transfer lands', async () => {
-      const person = await signIn(t, 'customer');
-      const res = await request(t.http)
-        .post('/v1/wallet/deposits')
-        .set(person.headers)
-        .send({ amountKobo: 1_000_000 })
-        .expect(201);
-      expect(res.body).toMatchObject({
-        status: 'pending',
-        expired: false,
-        amountKobo: 1_000_000,
-        accountNumber: expect.any(String),
-        bankName: expect.any(String),
-      });
-      expect(new Date(res.body.expiresAt).getTime() - Date.now()).toBeGreaterThan(29 * 60_000);
-      expect((await balanceOf(t, person)).balanceKobo).toBe(0);
-
-      const hook = t.payments.pay(await referenceOf(res.body.id));
-      expect((await deliverWebhook(t, hook).expect(200)).body).toEqual({ received: true });
-      expect((await balanceOf(t, person)).balanceKobo).toBe(1_000_000);
-
-      // Paystack delivers the same event again: acknowledged, not applied twice.
-      expect((await deliverWebhook(t, hook).expect(200)).body).toEqual({ received: true, duplicate: true });
-      expect((await balanceOf(t, person)).balanceKobo).toBe(1_000_000);
-
-      const history = await request(t.http).get('/v1/wallet/transactions').set(person.headers).expect(200);
-      expect(history.body[0]).toMatchObject({ kind: 'deposit', label: 'Bank transfer top-up', amountKobo: 1_000_000 });
-      expect(await trialBalance()).toBe(0);
-    });
-
-    it('lets the development auto-pay credit the wallet with no screen open', async () => {
-      const person = await signIn(t, 'customer');
-      const res = await request(t.http)
-        .post('/v1/wallet/deposits')
-        .set(person.headers)
-        .send({ amountKobo: 400_000 })
-        .expect(201);
-      // What auto-pay does once its delay passes.
-      t.payments.pay(await referenceOf(res.body.id));
-      t.payments.onAutoPaid?.(await referenceOf(res.body.id));
-      await expect.poll(async () => (await balanceOf(t, person)).balanceKobo).toBe(400_000);
-    });
-
-    it('refuses webhooks with a wrong signature', async () => {
-      const person = await signIn(t, 'customer');
-      const res = await request(t.http)
-        .post('/v1/wallet/deposits')
-        .set(person.headers)
-        .send({ amountKobo: 500_000 })
-        .expect(201);
-      const hook = t.payments.pay(await referenceOf(res.body.id));
-      const forged = await deliverWebhook(t, { body: hook.body, signature: 'f'.repeat(128) }).expect(401);
-      expect(forged.body.error.code).toBe('invalid_signature');
-      expect((await balanceOf(t, person)).balanceKobo).toBe(0);
-    });
-
-    it('credits what arrived, and catches up on a missed webhook when the app checks', async () => {
-      const person = await signIn(t, 'customer');
-      const res = await request(t.http)
-        .post('/v1/wallet/deposits')
-        .set(person.headers)
-        .send({ amountKobo: 800_000 })
-        .expect(201);
-      t.payments.pay(await referenceOf(res.body.id), { amountKobo: 750_000, senderName: 'SOMEONE ELSE' });
-      // No webhook: the app polls the deposit.
-      const polled = await request(t.http).get(`/v1/wallet/deposits/${res.body.id}`).set(person.headers).expect(200);
-      expect(polled.body).toMatchObject({ status: 'succeeded', paidKobo: 750_000 });
-      expect((await balanceOf(t, person)).balanceKobo).toBe(750_000);
-      const [row] = await t.db.select().from(deposits).where(eq(deposits.id, res.body.id));
-      expect(row!.senderMismatch).toBe(true);
-    });
-
-    it('keeps an abandoned top-up open, so a late transfer is still credited', async () => {
-      const person = await signIn(t, 'customer');
-      const res = await request(t.http)
-        .post('/v1/wallet/deposits')
-        .set(person.headers)
-        .send({ amountKobo: 300_000 })
-        .expect(201);
-      const reference = await referenceOf(res.body.id);
-      t.payments.deposits.get(reference)!.status = 'failed'; // Paystack calls the unpaid charge abandoned
-      expect(
-        (await request(t.http).get(`/v1/wallet/deposits/${res.body.id}`).set(person.headers).expect(200)).body.status,
-      ).toBe('pending');
-
-      // The account number expires, the transfer lands late and its webhook is lost.
-      await t.db
-        .update(deposits)
-        .set({ expiresAt: new Date(Date.now() - 60_000) })
-        .where(eq(deposits.id, res.body.id));
-      t.payments.pay(reference);
-      await t.jobs.run('reconcile.daily');
-      await clearReconciliationPauses(t);
-      expect((await balanceOf(t, person)).balanceKobo).toBe(300_000);
-    });
-
-    it('still shows a pending top-up when the provider is unreachable', async () => {
-      const person = await signIn(t, 'customer');
-      const res = await request(t.http)
-        .post('/v1/wallet/deposits')
-        .set(person.headers)
-        .send({ amountKobo: 200_000 })
-        .expect(201);
-      const verify = t.payments.verifyDeposit.bind(t.payments);
-      t.payments.verifyDeposit = async () => {
-        throw new Error('ECONNRESET');
-      };
-      try {
-        const polled = await request(t.http).get(`/v1/wallet/deposits/${res.body.id}`).set(person.headers).expect(200);
-        expect(polled.body).toMatchObject({ status: 'pending', accountNumber: res.body.accountNumber });
-      } finally {
-        t.payments.verifyDeposit = verify;
-      }
-    });
-
-    it('checks the amount and keeps deposits to the customer app', async () => {
-      const low = await request(t.http)
-        .post('/v1/wallet/deposits')
-        .set(customer.headers)
-        .send({ amountKobo: 5_000 })
-        .expect(422);
-      expect(low.body.error).toMatchObject({ code: 'deposit_amount_out_of_range', minDepositKobo: 10_000 });
-      await request(t.http).post('/v1/wallet/deposits').set(agent.headers).send({ amountKobo: 100_000 }).expect(403);
-    });
-
-    it('limits open top-ups per customer', async () => {
-      const person = await signIn(t, 'customer');
-      for (let i = 0; i < 3; i++) {
-        await request(t.http).post('/v1/wallet/deposits').set(person.headers).send({ amountKobo: 100_000 }).expect(201);
-      }
-      const res = await request(t.http)
-        .post('/v1/wallet/deposits')
-        .set(person.headers)
-        .send({ amountKobo: 100_000 })
-        .expect(429);
-      expect(res.body.error.code).toBe('too_many_open_deposits');
-    });
-  });
-
-  describe('errand escrow', () => {
-    it('needs the fee and service fee in the wallet before an errand goes out', async () => {
-      const broke = await signIn(t, 'customer');
-      const res = await request(t.http)
-        .post('/v1/errands')
-        .set(broke.headers)
-        .send({
-          categoryKey: 'parcel',
-          stateCode: 'LA',
-          description: 'A parcel',
-          feeKobo: FEE,
-          stops: [
-            { kind: 'pickup', address: 'Admiralty Way, Lekki', lat: 6.4474, lng: 3.4723 },
-            { kind: 'dropoff', address: 'Adeola Odeku, VI', lat: 6.4311, lng: 3.4158 },
-          ],
-        })
-        .expect(409);
-      expect(res.body.error).toMatchObject({ code: 'insufficient_funds', neededKobo: FEE + SERVICE, balanceKobo: 0 });
-    });
-
-    it('holds the fee on accept, pays the agent at hand-off and keeps the platform share', async () => {
+  describe('paying for errands', () => {
+    it('sends errands paid by card or from the bank only, never from a wallet', async () => {
       const buyer = await signIn(t, 'customer');
-      await fund(t, buyer, 1_000_000);
+      await savedCard(t, buyer);
+      const { payWith: _, ...unsaid } = errandBody();
+      for (const body of [unsaid, errandBody({ payWith: 'wallet' })]) {
+        const res = await request(t.http).post('/v1/errands').set(buyer.headers).send(body).expect(400);
+        expect(res.body.error).toMatchObject({ code: 'invalid_request', issues: [{ path: 'payWith' }] });
+      }
+      // Customers have no wallet to add money to.
+      await request(t.http).post('/v1/wallet/deposits').set(buyer.headers).send({ amountKobo: 500_000 }).expect(404);
+      await request(t.http).get('/v1/wallet/deposits').set(buyer.headers).expect(404);
+    });
+
+    it('charges the card on accept, pays the agent at hand-off and keeps the platform share', async () => {
+      const buyer = await signIn(t, 'customer');
+      const card = await savedCard(t, buyer);
       const errand = await createErrand(t, buyer);
-      expect(errand).toMatchObject({ feeKobo: FEE, serviceFeeKobo: SERVICE });
-      expect((await balanceOf(t, buyer)).balanceKobo).toBe(1_000_000); // nothing held before accept
+      expect(errand).toMatchObject({ feeKobo: FEE, serviceFeeKobo: SERVICE, payWith: 'card' });
+      expect(await paymentsFor(errand.id)).toEqual([]); // nothing taken before accept
 
       const before = await revenue();
       await runToDelivered(errand.id);
-      expect((await balanceOf(t, buyer)).balanceKobo).toBe(1_000_000 - FEE - SERVICE);
+      expect(await paymentsFor(errand.id)).toMatchObject([
+        { purpose: 'errand', method: 'card', cardId: card.id, amountKobo: FEE + SERVICE, status: 'succeeded' },
+      ]);
       const view = await request(t.http).get(`/v1/errands/${errand.id}`).set(buyer.headers).expect(200);
       expect(view.body.held).toEqual({ feeKobo: FEE + SERVICE, itemsKobo: 0 });
-      // The wallet shows the same money as held for this errand, and its movement names the errand.
-      const summary = await balanceOf(t, buyer);
-      expect(summary).toMatchObject({
-        heldKobo: FEE + SERVICE,
-        holding: [{ errandId: errand.id, heldKobo: FEE + SERVICE }],
-      });
-      const moves = (await request(t.http).get('/v1/wallet/transactions').set(buyer.headers).expect(200)).body;
-      expect(moves[0]).toMatchObject({
-        kind: 'fee_lock',
-        errandId: errand.id,
-        detail: 'Pick up a parcel from the front desk',
-      });
       await act(t, agent, errand.id, 'mark_delivered');
       await act(t, agent, errand.id, 'confirm_pin', { pin: await pin(buyer, errand.id) });
 
@@ -253,26 +95,25 @@ describe('money', () => {
       expect(wallet.tier).toBe('bronze');
       expect(wallet.heldKobo).toBeGreaterThanOrEqual(FEE - COMMISSION);
       expect(wallet.upcoming.at(-1)).toMatchObject({ amountKobo: FEE - COMMISSION });
+      // All of what the card paid went to the agent and Jiffo: nothing is left with the errand.
+      expect(await paidFor(errand.id)).toBe(0);
       expect(await trialBalance()).toBe(0);
     });
 
-    it('lets the customer raise the fee while matching, within what the wallet covers', async () => {
+    it('lets the customer raise the fee while matching, and charges the raised fee on accept', async () => {
       const buyer = await signIn(t, 'customer');
-      await fund(t, buyer, FEE + SERVICE + 22_000);
+      await savedCard(t, buyer);
       const errand = await createErrand(t, buyer);
       expect(errand.allowedEvents).toEqual(['cancel', 'raise_fee']);
 
       const raised = await act(t, buyer, errand.id, 'raise_fee', { amountKobo: FEE + 20_000 });
       expect(raised).toMatchObject({ status: 'requested', feeKobo: FEE + 20_000, serviceFeeKobo: SERVICE + 2_000 });
-      expect((await balanceOf(t, buyer)).balanceKobo).toBe(FEE + SERVICE + 22_000); // still nothing held
+      expect(await paymentsFor(errand.id)).toEqual([]); // still nothing taken
 
       const lower = await act(t, buyer, errand.id, 'raise_fee', { amountKobo: FEE }, 422);
       expect(lower.error.code).toBe('fee_not_raised');
-      const tooMuch = await act(t, buyer, errand.id, 'raise_fee', { amountKobo: FEE + 40_000 }, 409);
-      expect(tooMuch.error).toMatchObject({ code: 'insufficient_funds', neededKobo: FEE + 40_000 + SERVICE + 4_000 });
       await act(t, agent, errand.id, 'raise_fee', { amountKobo: FEE + 30_000 }, 404);
-      // A stranger gets "not found" even with a malformed request; a stale screen is told to refresh
-      // before any money check.
+      // A stranger gets "not found" even with a malformed request; a stale screen is told to refresh.
       await act(t, await signIn(t, 'customer'), errand.id, 'raise_fee', {}, 404);
       const stale = await request(t.http)
         .post(`/v1/errands/${errand.id}/events`)
@@ -281,99 +122,28 @@ describe('money', () => {
         .expect(409);
       expect(stale.body.error.code).toBe('errand_changed');
 
-      // The agent who accepts gets the raised fee, and that is what is held.
+      // The agent who accepts gets the raised fee, and that is what the card pays.
       const accepted = await act(t, agent, errand.id, 'accept');
       expect(accepted.allowedEvents).not.toContain('raise_fee');
-      expect((await balanceOf(t, buyer)).balanceKobo).toBe(0);
+      expect((await paymentsFor(errand.id)).map((p) => p.amountKobo)).toEqual([FEE + 20_000 + SERVICE + 2_000]);
+      expect(await heldFor(errand.id)).toEqual({ feeKobo: FEE + 20_000 + SERVICE + 2_000, itemsKobo: 0 });
       await act(t, buyer, errand.id, 'raise_fee', { amountKobo: FEE + 21_000 }, 409);
       expect(await trialBalance()).toBe(0);
     });
 
-    it('moves the held amount when a new price is accepted, and refuses a rise the wallet can’t cover', async () => {
+    it('charges the card for item money, kept apart and paid to the agent untouched', async () => {
       const buyer = await signIn(t, 'customer');
-      await fund(t, buyer, FEE + SERVICE + 50_000);
-      const errand = await createErrand(t, buyer);
-      await act(t, agent, errand.id, 'accept');
-      expect((await balanceOf(t, buyer)).balanceKobo).toBe(50_000);
-
-      // 200,000 fee: service fee 20,000. The difference comes back.
-      await act(t, agent, errand.id, 'send_offer', { amountKobo: 200_000 });
-      const lower = await act(t, buyer, errand.id, 'accept_offer');
-      expect(lower).toMatchObject({ feeKobo: 200_000, serviceFeeKobo: 20_000 });
-      expect((await balanceOf(t, buyer)).balanceKobo).toBe(50_000 + FEE + SERVICE - 220_000);
-
-      await act(t, agent, errand.id, 'send_offer', { amountKobo: 900_000 });
-      const short = await act(t, buyer, errand.id, 'accept_offer', {}, 409);
-      expect(short.error.code).toBe('insufficient_funds');
-      expect((await act(t, buyer, errand.id, 'decline_offer')).feeKobo).toBe(200_000);
-    });
-
-    it('returns the held fee when the customer changes agent or cancels', async () => {
-      const buyer = await signIn(t, 'customer');
-      await fund(t, buyer, 1_000_000);
-      const errand = await createErrand(t, buyer);
-      await act(t, agent, errand.id, 'accept');
-      await act(t, buyer, errand.id, 'release_agent');
-      expect((await balanceOf(t, buyer)).balanceKobo).toBe(1_000_000);
-
-      // The replaced agent can't take it again: another does.
-      await act(t, await signIn(t, 'agent'), errand.id, 'accept');
-      await act(t, buyer, errand.id, 'cancel');
-      expect((await balanceOf(t, buyer)).balanceKobo).toBe(1_000_000);
-      const history = await request(t.http).get('/v1/wallet/transactions').set(buyer.headers).expect(200);
-      expect(history.body.map((h: { kind: string }) => h.kind)).toEqual([
-        'fee_refund',
-        'fee_lock',
-        'fee_refund',
-        'fee_lock',
-        'deposit',
-      ]);
-    });
-
-    it('stops an agent accepting when the customer’s wallet no longer covers the errand', async () => {
-      const buyer = await signIn(t, 'customer');
-      await fund(t, buyer, FEE + SERVICE);
-      const first = await createErrand(t, buyer);
-      const second = await createErrand(t, buyer);
-      await act(t, agent, first.id, 'accept');
-      await request(t.http)
-        .put('/v1/devices/current/push-token')
-        .set(buyer.headers)
-        .send({ token: 'short-wallet-1' })
-        .expect(204);
-      const res = await act(t, agent, second.id, 'accept', {}, 409);
-      expect(res.error.code).toBe('customer_funds_low');
-      expect(t.push.sent.filter((p) => p.token === 'short-wallet-1').at(-1)).toMatchObject({
-        title: 'Top up to get your agent',
-      });
-      // More agents trying does not flood the customer.
-      const other = await signIn(t, 'agent');
-      await act(t, other, second.id, 'accept', {}, 409);
-      await act(t, agent, second.id, 'accept', {}, 409);
-      expect(
-        t.push.sent.filter((p) => p.token === 'short-wallet-1' && p.title === 'Top up to get your agent'),
-      ).toHaveLength(1);
-      expect((await request(t.http).get(`/v1/errands/${second.id}`).set(buyer.headers).expect(200)).body.status).toBe(
-        'requested',
-      );
-    });
-
-    it('holds item money separately and releases it to the agent untouched', async () => {
-      const buyer = await signIn(t, 'customer');
-      await fund(t, buyer, 2_000_000);
+      await savedCard(t, buyer);
       const errand = await createErrand(t, buyer, { categoryKey: 'groceries' });
       await runToDelivered(errand.id);
       await act(t, agent, errand.id, 'send_item_amount', {
         amountKobo: 3_000_000,
         photos: [await photo(t, agent, errand.id, 'receipt')],
       });
-      expect((await act(t, buyer, errand.id, 'lock_item_amount', {}, 409)).error.code).toBe('insufficient_funds');
-
-      await fund(t, buyer, 2_000_000);
       const locked = await act(t, buyer, errand.id, 'lock_item_amount');
-      expect((await balanceOf(t, buyer)).balanceKobo).toBe(4_000_000 - FEE - SERVICE - 3_000_000);
       expect(locked.held).toEqual({ feeKobo: FEE + SERVICE, itemsKobo: 3_000_000 });
       expect(locked.itemsLocked).toBe(true);
+      expect((await paymentsFor(errand.id)).map((p) => p.amountKobo)).toEqual([FEE + SERVICE, 3_000_000]);
 
       const agentBefore = (await balanceOf(t, agent)).availableKobo;
       const revenueBefore = await revenue();
@@ -390,7 +160,7 @@ describe('money', () => {
 
     it('keeps both escrows frozen while a dispute is open', async () => {
       const buyer = await signIn(t, 'customer');
-      await fund(t, buyer, 2_000_000);
+      await savedCard(t, buyer);
       const errand = await createErrand(t, buyer, { categoryKey: 'groceries' });
       await runToDelivered(errand.id);
       await act(t, agent, errand.id, 'send_item_amount', {
@@ -399,18 +169,19 @@ describe('money', () => {
       });
       await act(t, buyer, errand.id, 'lock_item_amount');
       await act(t, buyer, errand.id, 'open_dispute', { reason: 'Wrong items' });
-      expect((await balanceOf(t, buyer)).balanceKobo).toBe(2_000_000 - FEE - SERVICE - 500_000);
-      // A dispute freezes the money where it is until admin decides.
+      // A dispute freezes the money where it is until admin decides: nothing goes back to the card yet.
       const escrows = await t.db.select().from(ledgerAccounts).where(eq(ledgerAccounts.ownerId, errand.id));
       expect(Object.fromEntries(escrows.map((a) => [a.type, a.balance]))).toEqual({
+        errand_paid: 0,
         fee_escrow: FEE + SERVICE,
         item_escrow: 500_000,
       });
+      expect(await refundsFor(errand.id)).toEqual([]);
     });
 
     it('takes a tip once, all of it to the agent', async () => {
       const buyer = await signIn(t, 'customer');
-      await fund(t, buyer, 1_000_000);
+      await savedCard(t, buyer);
       const errand = await createErrand(t, buyer);
       await request(t.http)
         .post(`/v1/errands/${errand.id}/tip`)
@@ -434,6 +205,10 @@ describe('money', () => {
         .send({ amountKobo: 50_000 })
         .expect(409);
       expect(again.body.error.code).toBe('already_tipped');
+      expect((await paymentsFor(errand.id)).map((p) => [p.purpose, p.amountKobo])).toEqual([
+        ['errand', FEE + SERVICE],
+        ['tip', 50_000],
+      ]);
     });
   });
 
@@ -444,7 +219,7 @@ describe('money', () => {
       earner = await signIn(t, 'agent', { firstName: 'Túndé' });
       await request(t.http).patch('/v1/me').set(earner.headers).send({ lastName: 'Bakare' }).expect(200);
       const buyer = await signIn(t, 'customer');
-      await fund(t, buyer, 5_000_000);
+      await savedCard(t, buyer);
       for (let i = 0; i < 2; i++) {
         const errand = await createErrand(t, buyer);
         await act(t, earner, errand.id, 'accept');
@@ -634,7 +409,10 @@ describe('money', () => {
         .post('/v1/wallet/withdrawals')
         .send({ requestId: randomUUID(), amountKobo: 1_000_000, speed: 'instant' })
         .expect(409);
-      expect(tooMuch.body.error.code).toBe('insufficient_funds');
+      expect(tooMuch.body.error).toMatchObject({
+        code: 'insufficient_funds',
+        message: "There isn't enough money in your balance for that.",
+      });
       const tiny = await signed(t, earner)
         .post('/v1/wallet/withdrawals')
         .send({ requestId: randomUUID(), amountKobo: 5_000, speed: 'scheduled' })
@@ -652,7 +430,7 @@ describe('money', () => {
       };
       const first = await run();
       const buyer = await signIn(t, 'customer');
-      await fund(t, buyer, 750_000);
+      await savedCard(t, buyer);
       expect(await run()).toBe(first);
 
       // A whole payout: requested, sent, confirmed. The provider's transfer fee is accounted for.
@@ -680,6 +458,29 @@ describe('money', () => {
       await deliverWebhook(t, t.payments.settleTransfer(row!.reference, 'success')).expect(200);
       expect(await run()).toBe(first);
       expect(await trialBalance()).toBe(0);
+    });
+
+    it('counts the payments not yet known to be paid or not, which may explain a gap', async () => {
+      const check = async () => {
+        const runs = (await t.jobs.run('reconcile.daily')) as Array<{ countryCode: string; pendingPayments: number }>;
+        await clearReconciliationPauses(t);
+        return runs.find((r) => r.countryCode === 'NG')!;
+      };
+      const before = (await check()).pendingPayments;
+      // A customer given an account number for their errand, who hasn't sent the money yet.
+      const payer = await signIn(t, 'customer');
+      const errand = await createErrand(t, payer, { payWith: 'transfer' });
+      const asked = await request(t.http)
+        .post(`/v1/errands/${errand.id}/pay`)
+        .set(payer.headers)
+        .send({ method: 'transfer' })
+        .expect(200);
+      const waiting = await check();
+      expect(waiting.pendingPayments).toBe(before + 1);
+      expect(waiting).not.toHaveProperty('pendingDeposits');
+      // Paid: nothing waits any more.
+      await deliverWebhook(t, t.payments.pay(asked.body.payment.reference)).expect(200);
+      expect((await check()).pendingPayments).toBe(before);
     });
   });
 });

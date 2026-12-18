@@ -128,7 +128,7 @@ Where this plan differs from what was deliberately built, `docs/security-audit.m
 - **P2** After the signature check, call `GET /transaction/verify/:reference`. Confirm the status is success, the amount and currency (NGN) match, and the dedicated account belongs to that customer. Each reference is credited once, enforced by a unique constraint.
 - **P3** Reply 200 at once and process the webhook from a BullMQ queue.
 - **P4** Optionally accept webhooks only from Paystack's published IP addresses: 52.31.139.75, 52.49.173.169 and 52.214.14.220. Confirm the current list in Paystack's docs.
-- **P5** Deposits are credited only on a verified `charge.success` through `dedicated_nuban` that maps to that customer's own account.
+- **P5** A payment is recorded only for a reference Jiffo issued for it (an errand's card charge, transfer or USSD code, or a card being saved), once the provider confirms it was paid. Customers have no wallet to credit, and no account number of their own: a payment under any other reference raises an alert for finance and is credited to nobody.
 - **P6 Payouts:**
   - We set our own transfer reference on every payout.
   - Retry only after a final status (success, failed or reversed), and with the same reference.

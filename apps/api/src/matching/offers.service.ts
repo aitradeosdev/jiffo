@@ -19,7 +19,6 @@ import { MatchingPlacesService } from '../countries/matching-places.service';
 import { DB, type Db } from '../db/database.module';
 import {
   agentPresence,
-  customerVerifications,
   errandBroadcasts,
   errandOffers,
   errandRatings,
@@ -840,16 +839,12 @@ export class OffersService {
       );
     if (!offer) return null;
     const { errand } = offer;
-    const [stops, [customer], [verified], [rated], [done], earns] = await Promise.all([
+    const [stops, [customer], [rated], [done], earns] = await Promise.all([
       this.db.select().from(errandStops).where(eq(errandStops.errandId, errand.id)).orderBy(asc(errandStops.seq)),
       this.db
         .select({ firstName: users.firstName, lastName: users.lastName })
         .from(users)
         .where(eq(users.id, errand.customerId)),
-      this.db
-        .select({ status: customerVerifications.status })
-        .from(customerVerifications)
-        .where(eq(customerVerifications.userId, errand.customerId)),
       this.db
         .select({ average: sql<number | null>`avg(${errandRatings.stars})::float`, n: sql<number>`count(*)::int` })
         .from(errandRatings)
@@ -892,7 +887,6 @@ export class OffersService {
       customer: {
         firstName: customer?.firstName ?? null,
         lastInitial: customer?.lastName ? customer.lastName.trim().charAt(0).toUpperCase() : null,
-        verified: verified?.status === 'verified',
         rating: rated && rated.n ? Math.round(rated.average! * 10) / 10 : null,
         completedErrands: done?.n ?? 0,
       },

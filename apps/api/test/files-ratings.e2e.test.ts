@@ -1,6 +1,6 @@
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { act, createErrand, createTestApp, fund, photo, signIn, type Person, type TestApp } from './helpers';
+import { act, createErrand, createTestApp, savedCard, photo, signIn, type Person, type TestApp } from './helpers';
 
 describe('photos and ratings', () => {
   let t: TestApp;
@@ -10,7 +10,7 @@ describe('photos and ratings', () => {
   beforeAll(async () => {
     t = await createTestApp();
     [customer, agent] = await Promise.all([signIn(t, 'customer'), signIn(t, 'agent')]);
-    await fund(t, customer, 20_000_000);
+    await savedCard(t, customer);
   });
   afterAll(() => t.close());
 

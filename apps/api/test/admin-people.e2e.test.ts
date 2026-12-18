@@ -2,7 +2,7 @@ import { eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { agentProfiles } from '../src/db/schema';
-import { act, adminAs, createErrand, createTestApp, fund, signIn, type Person, type TestApp } from './helpers';
+import { act, adminAs, createErrand, createTestApp, savedCard, signIn, type Person, type TestApp } from './helpers';
 
 type Admin = Awaited<ReturnType<typeof adminAs>>;
 
@@ -43,8 +43,8 @@ describe('admin people', () => {
       rating: null,
       balanceKobo: 0,
     });
-    // The numbers are the person's own: a funded customer with an errand, and an agent who finished one.
-    await fund(t, customer, 2_000_000);
+    // The numbers are the person's own: a customer with an errand, and an agent who finished one.
+    await savedCard(t, customer);
     const done = await createErrand(t, customer);
     await act(t, agent, done.id, 'accept');
     await act(t, agent, done.id, 'start');
@@ -58,26 +58,42 @@ describe('admin people', () => {
     expect(
       (row(await list('role=agent'), agent.userId) as unknown as { balanceKobo: number }).balanceKobo,
     ).toBeGreaterThan(0);
-    expect(row(await list('role=customer'), customer.userId)).toMatchObject({ errands: 1 });
-    expect(
-      (row(await list('role=customer'), customer.userId) as unknown as { balanceKobo: number }).balanceKobo,
-    ).toBeLessThan(2_000_000);
+    // Customers keep no money with Jiffo: there is no balance of theirs to show.
+    expect(row(await list('role=customer'), customer.userId)).toMatchObject({ errands: 1, balanceKobo: null });
     expect(ids(await list(`role=customer&q=Ngozi`))).toContain(customer.userId);
     expect(ids(await list(`role=customer&q=0${customer.phone.slice(4)}`))).toEqual([customer.userId]);
     await request(t.http).get('/v1/admin/people?country=NG').set(customer.headers).expect(401);
   });
 
-  it("shows a person's activity, money and devices", async () => {
+  it("shows a person's activity, payments and devices", async () => {
     const customer = await signIn(t, 'customer');
-    await fund(t, customer, 1_000_000);
+    const card = await savedCard(t, customer, { last4: '4081' });
     const errand = await createErrand(t, customer);
+    await act(t, await signIn(t, 'agent'), errand.id, 'accept');
     const d = await detail(customer.userId);
     expect(d.person).toMatchObject({ id: customer.userId, phone: customer.phone, status: 'active' });
     expect(d.apps).toEqual(['customer']);
     expect(d.agent).toBeNull();
-    expect(d.customer).toMatchObject({ walletKobo: 1_000_000, stats: { total: 1, completed: 0 } });
+    // Customers have no wallet: they pay with a card or from their bank, so no money sits with them.
+    expect(d.customer).toMatchObject({ stats: { total: 1, completed: 0 } });
+    expect(d.customer).not.toHaveProperty('walletKobo');
     expect(d.errands.map((e: { id: string }) => e.id)).toEqual([errand.id]);
-    expect(d.money[0]).toMatchObject({ kind: 'deposit', amountKobo: 1_000_000 });
+    expect(d.money).toEqual([]);
+    // What they paid, newest first: the errand's charge when the agent accepted, and the small check on their card,
+    // given back, when they saved it.
+    expect(d.customer.payments).toMatchObject([
+      {
+        method: 'card',
+        purpose: 'errand',
+        status: 'succeeded',
+        amountKobo: 275_000,
+        refundedKobo: 0,
+        errandId: errand.id,
+        card: { id: card.id, last4: '4081' },
+      },
+      { purpose: 'card_check', status: 'succeeded', errandId: null, card: { id: card.id, last4: '4081' } },
+    ]);
+    expect(d.customer.payments[1].refundedKobo).toBe(d.customer.payments[1].paidKobo);
     expect(d.devices[0]).toMatchObject({ app: 'customer', platform: 'android', activeSessions: 1 });
     expect(d.devices[0].pushToken).toBeUndefined();
     await request(t.http).get('/v1/admin/people/not-a-uuid').set(support.headers).expect(404);
@@ -120,7 +136,7 @@ describe('admin people', () => {
   it('suspends only between errands, closing ones still waiting, and reactivates', async () => {
     const customer: Person = await signIn(t, 'customer');
     const agent: Person = await signIn(t, 'agent');
-    await fund(t, customer, 5_000_000);
+    await savedCard(t, customer);
     const busy = await createErrand(t, customer);
     await act(t, agent, busy.id, 'accept');
 

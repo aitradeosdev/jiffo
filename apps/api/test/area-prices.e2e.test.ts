@@ -3,7 +3,7 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { FEE_STEP_KOBO } from '@jiffo/shared';
 import { errands } from '../src/db/schema';
-import { adminAs, approved, createTestApp, errandBody, fund, signIn, type Person, type TestApp } from './helpers';
+import { adminAs, approved, createTestApp, errandBody, savedCard, signIn, type Person, type TestApp } from './helpers';
 
 const box = (west: number, south: number, east: number, north: number) => ({
   type: 'Polygon' as const,
@@ -74,7 +74,7 @@ describe('area prices', () => {
     // Another owner, so a price change waits for one of them to approve it.
     await adminAs(t, 'owner');
     customer = await signIn(t, 'customer');
-    await fund(t, customer);
+    await savedCard(t, customer);
     const states = (await admin('get', '/states?country=NG').expect(200)).body as Array<{ id: string; code: string }>;
     const state = states.find((s) => s.code === 'KN')!.id;
     const city = (await admin('post', '/cities').send({ stateId: state, name: 'Kano', boundary: KANO }).expect(201))

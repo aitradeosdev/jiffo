@@ -119,7 +119,10 @@ const EnvSchema = z
     PAYSTACK_BASE_URL: z.string().url().default('https://api.paystack.co'),
     /** The fake provider signs its webhooks with this, so the webhook endpoint runs as in production. */
     FAKE_PAYMENTS_SECRET: z.string().default('fake-payments-secret'),
-    /** Development only: the fake provider settles each top-up this many seconds after it starts. 0 is off. */
+    /**
+     * Development only: the fake provider settles each errand's transfer or USSD code this many seconds after it
+     * starts. 0 is off.
+     */
     FAKE_PAYMENTS_AUTOPAY_SECONDS: z.coerce.number().int().min(0).default(0),
     /**
      * Paystack needs an email on every charge. Customers sign in by phone, so each gets an address
@@ -134,6 +137,8 @@ const EnvSchema = z
     PAYOUT_RETRY_CRON: z.string().default('*/5 * * * *'),
     /** How often the money held at the payments provider is checked against the low-balance alert. */
     BALANCE_CHECK_CRON: z.string().default('*/15 * * * *'),
+    /** Closes checkouts nobody paid, sends refunds still waiting and asks after ones whose news hasn't come. */
+    PAYMENTS_RETRY_CRON: z.string().default('*/5 * * * *'),
     /** Errand timers (item lock, auto-release, unreachable, urgent expiry). memory is for tests only. */
     TIMER_PROVIDER: z.enum(['bullmq', 'memory']).default('bullmq'),
     REDIS_URL: z.string().url().default('redis://localhost:6379'),

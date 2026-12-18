@@ -1,6 +1,5 @@
 import { useState, type ReactNode } from 'react';
 import { Image, Modal, Pressable, StyleSheet, View } from 'react-native';
-import { router } from 'expo-router';
 import { naira } from '@/money';
 import { useColors } from '@/theme/theme';
 import { fonts } from '@/theme/tokens';
@@ -8,6 +7,9 @@ import { Button, Field, Text } from '@/ui/kit';
 import { Badge, Icon } from '@/ui/parts';
 import { Lines, PinBody, type ErrandActions } from './trip';
 import { approvalLine } from './release';
+import { AnotherCard } from '@/payments/another-card';
+import { paymentOutcome, type PaidChange } from '@/payments/bank-pay';
+import { BankPaymentCard } from '@/payments/bank-payment-card';
 import type { ErrandView } from './types';
 
 /**
@@ -18,13 +20,11 @@ export function CustomerCards({
   errand,
   pin,
   actions,
-  shortKobo,
   onAsk,
 }: {
   errand: ErrandView;
   pin: string | null;
   actions: ErrandActions;
-  shortKobo: number | null;
   /** "Ask in chat": puts the cursor in the message box. */
   onAsk: () => void;
 }) {
@@ -42,13 +42,7 @@ export function CustomerCards({
           {actions.actionError}
         </Text>
       ) : null}
-      {/* A new price or the item amount the wallet can't cover: offer the top-up it needs. */}
-      {shortKobo && shortKobo > 0 ? (
-        <Button
-          label={`Add ${naira(shortKobo)} to your wallet`}
-          onPress={() => router.push({ pathname: '/topup', params: { amount: String(shortKobo) } })}
-        />
-      ) : null}
+      {actions.declined && actions.payWithCard ? <AnotherCard errand={errand} onPick={actions.payWithCard} /> : null}
     </View>
   );
 }
@@ -103,6 +97,7 @@ function OfferCard({ errand, actions }: { errand: ErrandView; actions: ErrandAct
   // From the API, under the settings this errand was created with, so it matches what accepting holds.
   const service = errand.pendingOfferServiceFeeKobo ?? null;
   const { act, busy } = actions;
+  const paying = bankPaymentFor(errand, 'accept_offer');
   return (
     <CardShell>
       <CardHead
@@ -132,15 +127,25 @@ function OfferCard({ errand, actions }: { errand: ErrandView; actions: ErrandAct
           style={styles.half}
         />
         <Button
-          label={`Accept ${naira(amount)}`}
+          kind={paying ? 'secondary' : 'primary'}
+          label={paying ? 'Pay another way' : `Accept ${naira(amount)}`}
           onPress={() => act('accept_offer')}
           loading={busy === 'accept_offer'}
           disabled={!!busy}
           style={styles.half}
         />
       </View>
+      {paying}
     </CardShell>
   );
+}
+
+/** How to pay from the bank for a change waiting on it, in its card: it goes ahead once the money is in. */
+function bankPaymentFor(errand: ErrandView, change: PaidChange) {
+  const p = errand.payment;
+  return p && p.purpose === 'errand' && p.for === change ? (
+    <BankPaymentCard payment={p} outcome={paymentOutcome(p)} compact />
+  ) : null;
 }
 
 function ItemCard({ errand, actions, onAsk }: { errand: ErrandView; actions: ErrandActions; onAsk: () => void }) {
@@ -148,6 +153,7 @@ function ItemCard({ errand, actions, onAsk }: { errand: ErrandView; actions: Err
   const amount = errand.itemAmountKobo!;
   const photos = errand.photos?.items ?? [];
   const { act, busy } = actions;
+  const paying = bankPaymentFor(errand, 'lock_item_amount');
   return (
     <CardShell>
       <CardHead
@@ -171,15 +177,26 @@ function ItemCard({ errand, actions, onAsk }: { errand: ErrandView; actions: Err
       </Text>
       <View style={styles.row2}>
         <Button kind="secondary" label="Ask in chat" onPress={onAsk} style={styles.half} />
-        <Button
-          kind="brand"
-          label={`Lock ${naira(amount)}`}
-          icon={<Icon name="lock" size={17} color={c.onBrand} />}
-          onPress={() => act('lock_item_amount')}
-          loading={busy === 'lock_item_amount'}
-          style={styles.half}
-        />
+        {paying ? (
+          <Button
+            kind="secondary"
+            label="Pay another way"
+            onPress={() => act('lock_item_amount')}
+            loading={busy === 'lock_item_amount'}
+            style={styles.half}
+          />
+        ) : (
+          <Button
+            kind="brand"
+            label={`Lock ${naira(amount)}`}
+            icon={<Icon name="lock" size={17} color={c.onBrand} />}
+            onPress={() => act('lock_item_amount')}
+            loading={busy === 'lock_item_amount'}
+            style={styles.half}
+          />
+        )}
       </View>
+      {paying}
     </CardShell>
   );
 }

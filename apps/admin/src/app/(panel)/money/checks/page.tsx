@@ -13,7 +13,8 @@ interface Run {
   ledgerCashKobo: number;
   inTransitKobo: number;
   differenceKobo: number;
-  pendingDeposits: number;
+  /** Payments not yet known to be paid or not when the check ran. */
+  pendingPayments: number;
   stuckPayouts: number;
   pausesInstant: boolean;
   clearedAt: string | null;
@@ -38,7 +39,11 @@ const ALERT_KINDS: Record<string, string> = {
   payout_unclear: 'Withdrawal in an unclear state',
   transfer_otp_on: 'Transfer OTP is on',
   revenue_negative: 'Revenue below zero',
-  deposit_unknown: 'Payment for an unknown top-up',
+  deposit_unknown: 'Payment that matches nothing here',
+  refund_failed: 'Refund refused by the provider',
+  refund_unclear: 'Refund in an unclear state',
+  refund_slow: 'Refund taking too long',
+  refund_needs_account: "Refund waiting for the customer's bank account",
   sms_spend: 'Many sign-in codes sent',
 };
 
@@ -152,9 +157,9 @@ export default async function ChecksPage({ searchParams }: { searchParams: Promi
                       )}
                     </td>
                     <td className={`${tdClass} text-[13px] text-ink-3`}>
-                      {r.pendingDeposits || r.stuckPayouts
+                      {r.pendingPayments || r.stuckPayouts
                         ? [
-                            r.pendingDeposits ? `${r.pendingDeposits} top-ups waiting` : null,
+                            r.pendingPayments ? `${r.pendingPayments} payments waiting` : null,
                             r.stuckPayouts ? `${r.stuckPayouts} withdrawals stuck` : null,
                           ]
                             .filter(Boolean)

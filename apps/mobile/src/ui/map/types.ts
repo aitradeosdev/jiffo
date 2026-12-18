@@ -37,11 +37,21 @@ export interface MapProps {
   showsUser?: boolean;
   interactive?: boolean;
   style?: ViewStyle;
+  /** Show the centre close in, a few streets across, as for choosing a spot. */
+  closeUp?: boolean;
+  /**
+   * Choosing a spot, which is the map's middle (with no insets, as it is the whole map's middle): called as the map
+   * starts to move, by hand or not, and with its middle once it stops, which it also does once first drawn.
+   */
+  onMoveStart?: () => void;
+  onMoveEnd?: (middle: MapPoint) => void;
 }
 
 export interface MapHandle {
   /** Fit the pins again, or go back to the centre. */
   recenter(): void;
+  /** Go to a point, close in, as for choosing a spot. */
+  moveTo(point: MapPoint): void;
 }
 
 /** Lagos, where Jiffo starts, until the phone's location or a place is known. */

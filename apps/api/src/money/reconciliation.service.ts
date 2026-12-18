@@ -1,12 +1,10 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { and, count, desc, eq, inArray, isNotNull, lt, sum, sql } from 'drizzle-orm';
 import { DB, type Db } from '../db/database.module';
-import { countries, deposits, payouts, reconciliationRuns } from '../db/schema';
+import { countries, payments, payouts, reconciliationRuns, refunds } from '../db/schema';
 import { PAYMENTS, type PaymentsAdapter } from '../adapters/payments';
 import { LedgerService } from './ledger.service';
 import { ProvidersService } from '../providers/providers.service';
-import { DepositsService } from './deposits.service';
-import { FixedAccountsService } from './fixed-accounts.service';
 import { AlertsService } from '../alerts/alerts.service';
 import { CountriesService } from '../countries/countries.service';
 import { formatNaira } from '@jiffo/shared';
@@ -14,8 +12,8 @@ import { formatNaira } from '@jiffo/shared';
 const DAY_MS = 86_400_000;
 
 /**
- * The daily check that the ledger's cash matches what the payment provider holds. Payouts the provider
- * has already taken from its balance, but not yet confirmed, are allowed for. Any difference is saved
+ * The daily check that the ledger's cash matches what the payment provider holds. Payouts and refunds the
+ * provider has already taken from its balance, but not yet confirmed, are allowed for. Any difference is saved
  * for finance to look at in admin and raises an alert; nothing is corrected automatically. A shortfall
  * beyond the tolerance in settings pauses instant withdrawals until finance clears it.
  */
@@ -27,20 +25,19 @@ export class ReconciliationService {
     @Inject(DB) private readonly db: Db,
     @Inject(PAYMENTS) private readonly payments: PaymentsAdapter,
     private readonly ledger: LedgerService,
-    private readonly deposits: DepositsService,
     private readonly providers: ProvidersService,
-    private readonly fixedAccounts: FixedAccountsService,
     private readonly alerts: AlertsService,
     private readonly countries: CountriesService,
   ) {}
 
   /**
-   * What every payments provider still holding Jiffo's money reports, added up: the one in use, and any
-   * that top-ups or payouts went through before admin switched. The ledger's cash is one number for all.
+   * What every payments provider still holding Jiffo's money reports, added up: the one in use, and any that
+   * payments, payouts or the old top-ups went through before admin switched. The ledger's cash is one number for all.
    */
   private async balances(countryCode: string, currency: string) {
     const used = await this.db.execute<{ provider: string }>(sql`
       select distinct provider from deposits where country_code = ${countryCode} and status = 'succeeded'
+      union select distinct provider from payments where country_code = ${countryCode} and status = 'succeeded'
       union select distinct provider from payouts where country_code = ${countryCode} and provider is not null`);
     const names: string[] = [];
     let providerBalanceKobo = 0;
@@ -58,29 +55,37 @@ export class ReconciliationService {
     return { providerBalanceKobo, names };
   }
 
+  /**
+   * Money the provider has taken from its balance and not yet confirmed as arrived: payouts being processed,
+   * and refunds it has accepted but not yet given back. The ledger still counts both as cash until they land.
+   */
+  async inTransit(countryCode: string) {
+    const [[payout], [refund]] = await Promise.all([
+      this.db
+        .select({ total: sum(payouts.sendKobo) })
+        .from(payouts)
+        .where(and(eq(payouts.countryCode, countryCode), eq(payouts.status, 'processing'))),
+      this.db
+        .select({ total: sum(refunds.amountKobo) })
+        .from(refunds)
+        .where(and(eq(refunds.countryCode, countryCode), eq(refunds.status, 'pending'))),
+    ]);
+    return { payoutsKobo: Number(payout?.total ?? 0), refundsKobo: Number(refund?.total ?? 0) };
+  }
+
   async run() {
-    await this.deposits.syncExpired();
-    await this.fixedAccounts.refreshPending();
     const live = await this.db.select().from(countries).where(eq(countries.enabled, true));
     const results = [];
     for (const country of live) {
-      const [{ providerBalanceKobo, names }, ledgerCashKobo, [transit], [pending], [stuck]] = await Promise.all([
+      const [{ providerBalanceKobo, names }, ledgerCashKobo, transit, [pending], [stuck]] = await Promise.all([
         this.balances(country.code, country.currency),
         this.ledger.balance(this.db, { type: 'provider_cash' }, country.code),
-        this.db
-          .select({ total: sum(payouts.sendKobo) })
-          .from(payouts)
-          .where(and(eq(payouts.countryCode, country.code), eq(payouts.status, 'processing'))),
+        this.inTransit(country.code),
+        // Payments not yet known to be paid or not: money that may have reached the provider before its word did.
         this.db
           .select({ n: count() })
-          .from(deposits)
-          .where(
-            and(
-              eq(deposits.countryCode, country.code),
-              eq(deposits.status, 'pending'),
-              lt(deposits.expiresAt, new Date()),
-            ),
-          ),
+          .from(payments)
+          .where(and(eq(payments.countryCode, country.code), eq(payments.status, 'pending'))),
         this.db
           .select({ n: count() })
           .from(payouts)
@@ -92,7 +97,7 @@ export class ReconciliationService {
             ),
           ),
       ]);
-      const inTransitKobo = Number(transit?.total ?? 0);
+      const inTransitKobo = transit.payoutsKobo + transit.refundsKobo;
       const differenceKobo = providerBalanceKobo - (ledgerCashKobo - inTransitKobo);
       const { settings } = await this.countries.currentSettings(country.code);
       const tolerance = settings.security.reconciliationToleranceKobo;
@@ -116,7 +121,7 @@ export class ReconciliationService {
           ledgerCashKobo,
           inTransitKobo,
           differenceKobo,
-          pendingDeposits: Number(pending?.n ?? 0),
+          pendingPayments: Number(pending?.n ?? 0),
           stuckPayouts: Number(stuck?.n ?? 0),
           baselineKobo,
           pausesInstant,

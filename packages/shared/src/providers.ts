@@ -71,26 +71,15 @@ export interface ProviderInfo {
   idTypes?: IdType[];
   /** Identity providers: whether it can check a BVN in the same check as another ID. */
   bvnAlongside?: boolean;
-  /**
-   * Payments providers that can give each customer their own fixed account number, and what the customer
-   * gives for it (passed to the provider, never kept).
-   */
-  fixedAccounts?: FixedAccountNeeds;
 }
-
-/** What a customer gives to get their own fixed account number: their BVN, and a bank account in their name. */
-export type FixedAccountNeeds = 'nothing' | 'bvn' | 'bvn_and_bank';
 
 export const PROVIDERS: ProviderInfo[] = [
   {
     key: 'paystack',
     category: 'payments',
     name: 'Paystack',
-    about:
-      "One-time bank-transfer account numbers for top-ups, each customer's own dedicated account number, and transfers for payouts.",
+    about: 'One-time bank-transfer account numbers for top-ups, and transfers for payouts.',
     webhookPath: '/v1/webhooks/paystack',
-    // Paystack identifies the customer (BVN and a bank account in their name) before a dedicated account.
-    fixedAccounts: 'bvn_and_bank',
     fields: [
       {
         key: 'secretKey',
@@ -100,33 +89,14 @@ export const PROVIDERS: ProviderInfo[] = [
         placeholder: 'sk_live_…',
         hint: 'Settings, API keys and webhooks, in the Paystack dashboard.',
       },
-      {
-        key: 'dedicatedBank',
-        label: 'Bank for dedicated accounts',
-        secret: false,
-        required: false,
-        placeholder: 'wema-bank',
-        hint: "The bank's slug Paystack issues dedicated accounts from (Dedicated accounts, in the dashboard). Test keys always use Paystack's test bank.",
-      },
-      {
-        key: 'fixedAccountFee',
-        label: 'Fee per fixed account issued (₦)',
-        secret: false,
-        required: false,
-        placeholder: '0',
-        hint: "Only if the provider takes a fee from Jiffo's balance with it for each customer's own account number. Counted as a cost when one is issued.",
-      },
     ],
   },
   {
     key: 'flutterwave',
     category: 'payments',
     name: 'Flutterwave',
-    about:
-      "One-time bank-transfer account numbers for top-ups, each customer's own static account number, and transfers for payouts.",
+    about: 'One-time bank-transfer account numbers for top-ups, and transfers for payouts.',
     webhookPath: '/v1/webhooks/flutterwave',
-    // A static account needs the customer's BVN.
-    fixedAccounts: 'bvn',
     webhookHint:
       'Set it as the webhook URL in Settings, Webhooks, in the Flutterwave dashboard, with the same secret hash as below.',
     fields: [
@@ -152,14 +122,6 @@ export const PROVIDERS: ProviderInfo[] = [
         required: true,
         placeholder: 'Jiffo',
         hint: 'What customers see as the account name when they transfer.',
-      },
-      {
-        key: 'fixedAccountFee',
-        label: 'Fee per fixed account issued (₦)',
-        secret: false,
-        required: false,
-        placeholder: '0',
-        hint: "Only if the provider takes a fee from Jiffo's balance with it for each customer's own account number. Counted as a cost when one is issued.",
       },
     ],
   },
@@ -309,14 +271,14 @@ export const PROVIDERS: ProviderInfo[] = [
     category: 'maps',
     name: 'Google Maps Platform',
     about:
-      "Places search and the Routes API for driving distances, and Google's map in the panel and the apps, as Google's terms keep its places on its own map.",
+      "Places search, the Geocoding API for the address at a spot chosen on the map, and the Routes API for driving distances, and Google's map in the panel and the apps, as Google's terms keep its places on its own map.",
     fields: [
       {
         key: 'apiKey',
         label: 'Server API key',
         secret: true,
         required: true,
-        hint: 'With the Places API (New) and Routes API enabled, and restricted to the API server.',
+        hint: 'With the Places API (New), Geocoding API and Routes API enabled, and restricted to the API server. Without the Geocoding API, a spot chosen on the map goes by its coordinates.',
       },
       {
         key: 'browserKey',
@@ -333,7 +295,7 @@ export const PROVIDERS: ProviderInfo[] = [
     category: 'maps',
     name: 'Mapbox',
     about:
-      "The Search Box API for place search and the Directions API for driving distances, and Mapbox's map in the panel and the apps, as Mapbox's terms keep its places on its own map.",
+      "The Search Box API for place search, geocoding for the address at a spot chosen on the map, and the Directions API for driving distances, and Mapbox's map in the panel and the apps, as Mapbox's terms keep its places on its own map.",
     fields: [
       {
         key: 'accessToken',

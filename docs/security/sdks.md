@@ -19,7 +19,9 @@ uses it.
 | Package | What it's for | What it can reach |
 | --- | --- | --- |
 | `expo`, `expo-router`, `@expo/metro-runtime`, `expo-constants`, `expo-status-bar`, `expo-splash-screen`, `expo-font`, `@expo-google-fonts/figtree` | The app itself: screens, navigation, start-up, fonts | Nothing beyond the app |
+| `expo-system-ui` | The colour of the window behind the screens, matched to the light or dark theme so no screen opens with a white flash, and the light and dark setting on Android | Nothing beyond the app |
 | `react`, `react-native`, `react-native-screens`, `react-native-safe-area-context`, `react-native-svg`, `react-dom`, `react-native-web` | Drawing the screens | Nothing beyond the app |
+| `react-native-gesture-handler` 3.3, `react-native-reanimated` 4.7, `react-native-worklets` 0.13 | Dragging the home screen's sheet up and down over the map. The drag is followed and the sheet moved on the phone's UI thread, so it keeps up with the finger while the app is busy. Software Mansion's, MIT-licensed, at the versions Expo pins for SDK 58 | Nothing beyond the app |
 | `expo-screen-capture` | Blocking screenshots and screen recording on the PIN, wallet, ID and selfie screens (A9) | Nothing beyond the app |
 | `expo-secure-store` | Keeping the sign-in tokens in the phone's keychain or keystore, and the agent's app PIN behind their fingerprint or face when they turn that on | The keychain, Face ID or fingerprint |
 | `expo-crypto` | The random key that names this install as a device, and the hash of a signed money request's body | Nothing beyond the app |
@@ -34,7 +36,7 @@ uses it.
 | `expo-image-manipulator` | Saving each photo as a JPEG no larger than the server keeps, before it is sent (C1). Smile ID's SDK needs it too | The photo being sent |
 | `expo-notifications` | Push notifications | The platform's push service |
 | `expo-web-browser`, `expo-linking` | Opening an identity provider's page and coming back to the app | The browser |
-| `expo-clipboard` | Copying an account number for a top-up | The clipboard, when the person taps copy |
+| `expo-clipboard` | Copying an account number to pay for an errand by transfer | The clipboard, when the person taps copy |
 | `socket.io-client` | Live errand updates and chat | The Jiffo API only |
 | `@jiffo/shared` | Jiffo's own shared rules and types | — |
 | `@smileid/usesmileid` 12.3.0 (with its `@smileid/*` bridge, kamera camera engine and platform interface) | The agent's selfie check against the face Smile ID kept from their ID check (A4, I2, I8, P8, X4): Smile ID's own screens, camera and liveness. Crash reporting to Smile ID is off | The camera, with permission. Smile ID's API, with a token for that check alone. It sends Smile ID the selfie, liveness frames and its own device metadata |
@@ -56,6 +58,8 @@ Android release builds are shrunk and obfuscated with R8 (`expo-build-properties
 | --- | --- |
 | Expo's modules, including Jiffo's `modules/app-attest` and `modules/device-key` | `expo-modules-core`'s rules keep every module's constructor and definition, records, shared objects and views. Jiffo's modules reach nothing else by name. |
 | React Native, `react-native-screens`, `react-native-svg`, `react-native-safe-area-context` | Their own consumer rules, and React Native's `@DoNotStrip` |
+| `react-native-reanimated`, `react-native-worklets` | Their own consumer rules, which keep all their classes |
+| `react-native-gesture-handler` | React Native's: its module is a native module, which React Native's rules keep with its native methods, and what its C++ reaches is marked `@DoNotStrip` |
 | `react-native-nitro-modules`, `react-native-quick-crypto` | Nitro marks the classes its C++ reaches with `@Keep` and `@DoNotStrip`; quick-crypto's are in C++ |
 | Smile ID (`usesmileid_bridge`, `usesmileid_mlkit_face`, kamera) and Google's ML Kit | Smile ID's own consumer rules, which keep their module and analyser classes, and ML Kit's in its library |
 | Play Integrity, Google Maps, Mapbox's Maps SDK, Lottie | Their own consumer rules, in their libraries |

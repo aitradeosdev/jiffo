@@ -148,6 +148,43 @@ describe('Paystack payments', () => {
     });
   });
 
+  it('gives a USSD code to dial from GTBank, under our reference', async () => {
+    const { impl, calls } = fakeFetch(() =>
+      ok({
+        reference: 'je-2',
+        status: 'pay_offline',
+        display_text: 'Please dial *737*33*4*18791# on your mobile phone to complete the transaction',
+        ussd_code: '*737*33*4*18791#',
+      }),
+    );
+    const adapter = new PaystackPaymentsAdapter('sk_test_1', 'https://api.example.test', impl);
+    expect(await adapter.ussdBanks()).toEqual([{ code: '737', name: 'GTBank' }]);
+    expect(
+      await adapter.startUssdPayment({
+        reference: 'je-2',
+        amountKobo: 275_000,
+        email: 'u@customers.jiffoapp.com',
+        bank: '737',
+      }),
+    ).toEqual({ code: '*737*33*4*18791#' });
+    expect(calls[0]!.url).toBe('https://api.example.test/charge');
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({
+      email: 'u@customers.jiffoapp.com',
+      amount: 275_000,
+      reference: 'je-2',
+      ussd: { type: '737' },
+    });
+    // No code to give the customer is no payment they can make.
+    const bare = new PaystackPaymentsAdapter(
+      'sk',
+      'https://api.example.test',
+      fakeFetch(() => ok({ status: 'pay_offline' })).impl,
+    );
+    await expect(
+      bare.startUssdPayment({ reference: 'je-3', amountKobo: 1, email: 'u@customers.jiffoapp.com', bank: '737' }),
+    ).rejects.toThrow(/no USSD code/);
+  });
+
   it('reads the verified amount, fees and sender', async () => {
     const { impl, calls } = fakeFetch(() =>
       ok({
@@ -158,7 +195,7 @@ describe('Paystack payments', () => {
         authorization: { sender_name: 'ADA OBI', sender_bank: 'GTBank' },
       }),
     );
-    const status = await new PaystackPaymentsAdapter('sk', 'https://api.example.test', impl).verifyDeposit('jd-1');
+    const status = await new PaystackPaymentsAdapter('sk', 'https://api.example.test', impl).verifyPayment('jd-1');
     expect(calls[0]!.url).toBe('https://api.example.test/transaction/verify/jd-1');
     expect(status).toEqual({
       status: 'success',
@@ -167,7 +204,234 @@ describe('Paystack payments', () => {
       currency: 'NGN',
       senderName: 'ADA OBI',
       senderBank: 'GTBank',
+      providerId: null,
+      card: null,
     });
+  });
+
+  it("counts a checkout nobody has paid yet (Paystack's abandoned) as pending, not declined", async () => {
+    let answer = 'abandoned';
+    const { impl } = fakeFetch(() => ok({ status: answer, amount: 5_000, fees: 0, currency: 'NGN' }));
+    const paystack = new PaystackPaymentsAdapter('sk', 'https://api.example.test', impl);
+    expect((await paystack.verifyPayment('jc-1')).status).toBe('pending');
+    answer = 'ongoing';
+    expect((await paystack.verifyPayment('jc-1')).status).toBe('pending');
+    answer = 'failed';
+    expect((await paystack.verifyPayment('jc-1')).status).toBe('failed');
+    answer = 'reversed';
+    expect((await paystack.verifyPayment('jc-1')).status).toBe('failed');
+  });
+
+  it('starts a card payment on the hosted checkout, cards only, coming back to our page', async () => {
+    const { impl, calls } = fakeFetch(() =>
+      ok({ authorization_url: 'https://checkout.paystack.com/abc', access_code: 'abc', reference: 'jc-1' }),
+    );
+    const adapter = new PaystackPaymentsAdapter('sk_test_1', 'https://api.example.test', impl);
+    const checkout = await adapter.startCardPayment({
+      reference: 'jc-1',
+      amountKobo: 5_000,
+      email: 'u@customers.jiffoapp.com',
+      callbackUrl: 'https://api.jiffo.test/v1/payments/return',
+    });
+    expect(checkout).toEqual({ checkoutUrl: 'https://checkout.paystack.com/abc' });
+    expect(calls[0]!.url).toBe('https://api.example.test/transaction/initialize');
+    expect((calls[0]!.init.headers as Record<string, string>).authorization).toBe('Bearer sk_test_1');
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({
+      email: 'u@customers.jiffoapp.com',
+      amount: 5_000,
+      reference: 'jc-1',
+      callback_url: 'https://api.jiffo.test/v1/payments/return',
+      channels: ['card'],
+    });
+  });
+
+  it("reads the card paid with when it can be charged again, and no card when it can't", async () => {
+    let authorization: Record<string, unknown> = {
+      authorization_code: 'AUTH_abc123',
+      bin: '408408',
+      last4: '4081',
+      exp_month: '12',
+      exp_year: '2030',
+      channel: 'card',
+      card_type: 'visa ',
+      bank: 'TEST BANK',
+      country_code: 'NG',
+      brand: 'Visa',
+      reusable: true,
+      signature: 'SIG_xyz',
+    };
+    const { impl, calls } = fakeFetch(() =>
+      ok({ id: 302961, status: 'success', amount: 5_000, fees: 75, currency: 'NGN', channel: 'card', authorization }),
+    );
+    const adapter = new PaystackPaymentsAdapter('sk', 'https://api.example.test', impl);
+    expect(await adapter.verifyPayment('jc-1')).toEqual({
+      status: 'success',
+      amountKobo: 5_000,
+      feesKobo: 75,
+      currency: 'NGN',
+      senderName: null,
+      senderBank: null,
+      providerId: '302961',
+      card: {
+        token: 'AUTH_abc123',
+        fingerprint: 'SIG_xyz',
+        brand: 'visa',
+        last4: '4081',
+        expMonth: 12,
+        expYear: 2030,
+        bank: 'TEST BANK',
+      },
+    });
+    expect(calls[0]!.url).toBe('https://api.example.test/transaction/verify/jc-1');
+    authorization = { ...authorization, reusable: false };
+    expect((await adapter.verifyPayment('jc-1')).card).toBeNull();
+    authorization = { channel: 'bank_transfer', sender_name: 'ADA OBI', sender_bank: 'GTBank', reusable: false };
+    expect((await adapter.verifyPayment('jc-1')).card).toBeNull();
+  });
+
+  it('refunds all or part of a payment, and reads where the refund is', async () => {
+    let status = 'pending';
+    const { impl, calls } = fakeFetch(({ url }) =>
+      url.endsWith('/refund')
+        ? ok({ id: 3018284, status: 'pending', amount: 5_000, transaction: { id: 302961, reference: 'jc-1' } })
+        : ok({ id: 3018284, status }),
+    );
+    const adapter = new PaystackPaymentsAdapter('sk', 'https://api.example.test', impl);
+    expect(await adapter.refund({ reference: 'jc-1', providerId: '302961', amountKobo: 5_000 })).toEqual({
+      refundId: '3018284',
+      status: 'pending',
+    });
+    expect(calls[0]!.url).toBe('https://api.example.test/refund');
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({ transaction: 'jc-1', amount: 5_000 });
+    expect(await adapter.verifyRefund('3018284')).toEqual({ status: 'pending', reason: 'pending' });
+    expect(calls[1]!.url).toBe('https://api.example.test/refund/3018284');
+    status = 'processing';
+    expect((await adapter.verifyRefund('3018284')).status).toBe('pending');
+    status = 'processed';
+    expect((await adapter.verifyRefund('3018284')).status).toBe('processed');
+    status = 'failed';
+    expect((await adapter.verifyRefund('3018284')).status).toBe('failed');
+    // Waiting at Paystack for the customer's bank details: still on its way, and the reason says why.
+    status = 'needs-attention';
+    expect(await adapter.verifyRefund('3018284')).toEqual({
+      status: 'pending',
+      reason: 'needs-attention',
+      needsAccount: true,
+    });
+  });
+
+  it("lists a payment's refunds, so one whose answer was lost is found before it is asked again", async () => {
+    const { impl, calls } = fakeFetch(() =>
+      ok([
+        { id: 11, amount: 5_000, status: 'processed', transaction: 302961 },
+        { id: 12, amount: 2_000, status: 'pending', transaction: 302961 },
+        // Another payment's refund, in case Paystack lists more than the reference asked for.
+        { id: 13, amount: 5_000, status: 'pending', transaction: 999999 },
+        { id: 14, amount: 1_000, status: 'needs-attention', transaction: { id: 302961, reference: 'jc-1' } },
+      ]),
+    );
+    const adapter = new PaystackPaymentsAdapter('sk', 'https://api.example.test', impl);
+    expect(await adapter.listRefunds({ reference: 'jc-1', providerId: '302961' })).toEqual([
+      { refundId: '11', amountKobo: 5_000, status: 'processed' },
+      { refundId: '12', amountKobo: 2_000, status: 'pending' },
+      { refundId: '14', amountKobo: 1_000, status: 'pending' },
+    ]);
+    expect(calls[0]!.url).toBe('https://api.example.test/refund?reference=jc-1&perPage=100');
+    expect(calls[0]!.init.method).toBe('GET');
+  });
+
+  it('charges a saved card by its authorization code, and says when the bank wants the customer', async () => {
+    let data: Record<string, unknown> = { status: 'success', reference: 'je-1', gateway_response: 'Approved' };
+    const { impl, calls } = fakeFetch(() => ok(data));
+    const paystack = new PaystackPaymentsAdapter('sk_test_1', 'https://api.example.test', impl);
+    const charge = { reference: 'je-1', amountKobo: 275_000, token: 'AUTH_abc123', email: 'u@customers.jiffoapp.com' };
+    expect(await paystack.chargeCard(charge)).toEqual({ status: 'success', actionUrl: null, reason: null });
+    expect(calls[0]!.url).toBe('https://api.example.test/transaction/charge_authorization');
+    expect(calls[0]!.init.method).toBe('POST');
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({
+      email: 'u@customers.jiffoapp.com',
+      amount: 275_000,
+      authorization_code: 'AUTH_abc123',
+      reference: 'je-1',
+    });
+    data = { status: 'failed', reference: 'je-1', gateway_response: 'Insufficient Funds' };
+    expect(await paystack.chargeCard(charge)).toEqual({
+      status: 'failed',
+      actionUrl: null,
+      reason: 'Insufficient Funds',
+    });
+    // The bank wants the customer to confirm it: paused until they do, on Paystack's page.
+    data = { paused: true, authorization_url: 'https://checkout.paystack.com/resume/abc', status: 'success' };
+    expect(await paystack.chargeCard(charge)).toEqual({
+      status: 'pending',
+      actionUrl: 'https://checkout.paystack.com/resume/abc',
+      reason: null,
+    });
+    data = { status: 'ongoing', reference: 'je-1' };
+    expect(await paystack.chargeCard(charge)).toEqual({ status: 'pending', actionUrl: null, reason: null });
+  });
+
+  it('tells a reference Paystack has never seen from other refusals, however it answers', async () => {
+    let answer = () =>
+      Response.json(
+        { status: false, message: 'Transaction reference not found', code: 'transaction_not_found' },
+        { status: 400 },
+      );
+    const { impl } = fakeFetch(() => answer());
+    const paystack = new PaystackPaymentsAdapter('sk_test_1', 'https://api.example.test', impl);
+    // A charge whose request never reached Paystack: told apart as a 404, so it can be closed.
+    await expect(paystack.verifyPayment('je-lost')).rejects.toMatchObject({ status: 404 });
+    answer = () => Response.json({ status: false, message: 'Transaction reference not found' }, { status: 404 });
+    await expect(paystack.verifyPayment('je-lost')).rejects.toMatchObject({ status: 404 });
+    // Anything else keeps its own answer.
+    answer = () => Response.json({ status: false, message: 'Invalid key' }, { status: 401 });
+    await expect(paystack.verifyPayment('je-lost')).rejects.toMatchObject({ status: 401 });
+    answer = () => Response.json({ status: false, message: 'Server error' }, { status: 500 });
+    await expect(paystack.verifyPayment('je-lost')).rejects.toMatchObject({ status: 500 });
+  });
+
+  it('takes a charge Paystack refuses as declined, and any other answer as not known', async () => {
+    let answer = () => Response.json({ status: false, message: 'Invalid authorization code' }, { status: 400 });
+    const { impl } = fakeFetch(() => answer());
+    const paystack = new PaystackPaymentsAdapter('sk_test_1', 'https://api.example.test', impl);
+    const charge = { reference: 'je-1', amountKobo: 275_000, token: 'AUTH_gone', email: 'u@customers.jiffoapp.com' };
+    expect(await paystack.chargeCard(charge)).toEqual({
+      status: 'failed',
+      actionUrl: null,
+      reason: 'Invalid authorization code',
+    });
+    // Not now, a fault at Paystack, or the reference already there from an earlier try: it may have been taken.
+    for (const [status, message] of [
+      [429, 'Too many requests'],
+      [500, 'Server error'],
+      [400, 'Duplicate Transaction Reference'],
+    ] as const) {
+      answer = () => Response.json({ status: false, message }, { status });
+      await expect(paystack.chargeCard(charge)).rejects.toThrow();
+    }
+  });
+
+  it('stops a saved card being charged again', async () => {
+    const { impl, calls } = fakeFetch(() => ok(null));
+    await new PaystackPaymentsAdapter('sk', 'https://api.example.test', impl).forgetCard('AUTH_abc123');
+    expect(calls[0]!.url).toBe('https://api.example.test/customer/deactivate_authorization');
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({ authorization_code: 'AUTH_abc123' });
+  });
+
+  it('passes news of a refund on under the payment it refunds', () => {
+    const adapter = new PaystackPaymentsAdapter('sk_live_secret');
+    const sign = (payload: unknown) => {
+      const body = Buffer.from(JSON.stringify(payload));
+      return adapter.parseWebhook(body, {
+        'x-paystack-signature': createHmac('sha512', 'sk_live_secret').update(body).digest('hex'),
+      });
+    };
+    expect(
+      sign({ event: 'refund.processed', data: { id: 77, status: 'processed', transaction_reference: 'jc-4' } }),
+    ).toMatchObject({ kind: 'refund', reference: 'jc-4', eventKey: 'refund.processed:77' });
+    expect(
+      sign({ event: 'refund.failed', data: { id: 78, status: 'failed', transaction: { id: 9, reference: 'jc-5' } } }),
+    ).toMatchObject({ kind: 'refund', reference: 'jc-5', eventKey: 'refund.failed:78' });
   });
 
   it('maps transfer statuses and errors', async () => {
@@ -217,7 +481,7 @@ describe('Paystack payments', () => {
     const body = Buffer.from(JSON.stringify({ event: 'charge.success', data: { id: 42, reference: 'jd-9' } }));
     const signature = createHmac('sha512', 'sk_live_secret').update(body).digest('hex');
     expect(adapter.parseWebhook(body, { 'x-paystack-signature': signature })).toMatchObject({
-      kind: 'deposit',
+      kind: 'charge',
       reference: 'jd-9',
       eventKey: 'charge.success:42',
     });
@@ -230,224 +494,21 @@ describe('Paystack payments', () => {
       reference: 'jp-3',
     });
   });
-  const owner = {
-    ownerRef: 'jva-u1',
-    email: 'u1@customers.jiffoapp.com',
-    firstName: 'Ada',
-    lastName: 'Okafor',
-    phone: '+2348030000000',
-    bvn: '22212345678',
-    bankCode: '058',
-    accountNumber: '0123456789',
-  };
-  const signed = (adapter: PaystackPaymentsAdapter, secret: string, payload: unknown) => {
-    const body = Buffer.from(JSON.stringify(payload));
-    return adapter.parseWebhook(body, {
-      'x-paystack-signature': createHmac('sha512', secret).update(body).digest('hex'),
-    });
-  };
-
-  it('issues a dedicated account by creating and identifying the customer, then waits', async () => {
-    const { impl, calls } = fakeFetch(({ url, init }) =>
-      url.endsWith('/customer') && init.method === 'POST'
-        ? ok({ customer_code: 'CUS_1' })
-        : url.endsWith('/customer/CUS_1')
-          ? ok({ identified: false, identifications: null, dedicated_account: null })
-          : ok(null),
-    );
-    const adapter = new PaystackPaymentsAdapter('sk_live_1', 'https://api.example.test', impl);
-    expect(await adapter.issueFixedAccount(owner)).toEqual({ status: 'pending', providerRef: 'CUS_1' });
-    expect(JSON.parse(String(calls[0]!.init.body))).toMatchObject({
-      email: owner.email,
-      first_name: 'Ada',
-      last_name: 'Okafor',
-      metadata: { owner_ref: 'jva-u1' },
-    });
-    expect(calls[2]!.url).toBe('https://api.example.test/customer/CUS_1/identification');
-    expect(JSON.parse(String(calls[2]!.init.body))).toEqual({
-      country: 'NG',
-      type: 'bank_account',
-      bvn: '22212345678',
-      bank_code: '058',
-      account_number: '0123456789',
-      first_name: 'Ada',
-      last_name: 'Okafor',
-    });
-  });
-
-  it('gives the account a customer already has, without identifying them again', async () => {
-    const { impl, calls } = fakeFetch(({ url, init }) =>
-      url.endsWith('/customer') && init.method === 'POST'
-        ? ok({ customer_code: 'CUS_2' })
-        : ok({
-            identified: true,
-            dedicated_account: {
-              account_number: '9930000001',
-              account_name: 'JIFFO/ADA OKAFOR',
-              bank: { name: 'Wema Bank' },
-            },
-          }),
-    );
-    const adapter = new PaystackPaymentsAdapter('sk_live_1', 'https://api.example.test', impl);
-    expect(await adapter.issueFixedAccount(owner)).toEqual({
-      status: 'active',
-      providerRef: 'CUS_2',
-      accountNumber: '9930000001',
-      accountName: 'JIFFO/ADA OKAFOR',
-      bankName: 'Wema Bank',
-    });
-    expect(calls).toHaveLength(2);
-  });
-
-  it('assigns the account once the customer is identified, at the bank set (a test bank on test keys)', async () => {
-    const account = { account_number: '9930000002', account_name: 'JIFFO/ADA OKAFOR', bank: { name: 'Wema Bank' } };
-    const respond = ({ url }: Call) => (url.endsWith('/dedicated_account') ? ok(account) : ok({ identified: true }));
-    const live = fakeFetch(respond);
-    await new PaystackPaymentsAdapter(
-      'sk_live_1',
-      'https://api.example.test',
-      live.impl,
-      'titan-paystack',
-    ).fixedAccountState('CUS_3');
-    expect(JSON.parse(String(live.calls[1]!.init.body))).toEqual({
-      customer: 'CUS_3',
-      preferred_bank: 'titan-paystack',
-    });
-    const test = fakeFetch(respond);
-    const state = await new PaystackPaymentsAdapter(
-      'sk_test_1',
-      'https://api.example.test',
-      test.impl,
-    ).fixedAccountState('CUS_3');
-    expect(state).toMatchObject({ status: 'active', accountNumber: '9930000002' });
-    expect(JSON.parse(String(test.calls[1]!.init.body)).preferred_bank).toBe('test-bank');
-  });
-
-  it('says why identification failed, once every attempt has', async () => {
-    const adapter = (customer: unknown) =>
-      new PaystackPaymentsAdapter('sk_live_1', 'https://api.example.test', fakeFetch(() => ok(customer)).impl);
-    expect(
-      await adapter({
-        identified: false,
-        identifications: [
-          { status: 'failed', reason: 'Account number or BVN is incorrect', createdAt: '2026-11-13T10:00:00Z' },
-        ],
-      }).fixedAccountState('CUS_4'),
-    ).toEqual({ status: 'failed', providerRef: 'CUS_4', reason: 'Account number or BVN is incorrect' });
-    expect(
-      await adapter({
-        identified: false,
-        identifications: [
-          { status: 'pending', createdAt: '2026-11-13T11:00:00Z' },
-          { status: 'failed', reason: 'Wrong BVN', createdAt: '2026-11-13T10:00:00Z' },
-        ],
-      }).fixedAccountState('CUS_4'),
-    ).toEqual({ status: 'pending', providerRef: 'CUS_4' });
-    // Without dates, in whatever order Paystack lists them, a retry being checked isn't failed.
-    for (const order of [
-      [{ status: 'failed', reason: 'Wrong BVN' }, { status: 'pending' }],
-      [{ status: 'pending' }, { status: 'failed', reason: 'Wrong BVN' }],
-    ]) {
-      expect(await adapter({ identified: false, identifications: order }).fixedAccountState('CUS_4')).toEqual({
-        status: 'pending',
-        providerRef: 'CUS_4',
-      });
-    }
-    // The latest reason is given when there are several.
-    expect(
-      await adapter({
-        identified: false,
-        identifications: [
-          { status: 'failed', reason: 'Wrong BVN', createdAt: '2026-11-13T10:00:00Z' },
-          { status: 'failed', reason: 'Name does not match', createdAt: '2026-11-13T12:00:00Z' },
-        ],
-      }).fixedAccountState('CUS_4'),
-    ).toMatchObject({ status: 'failed', reason: 'Name does not match' });
-
-    const refused = fakeFetch(({ url, init }) =>
-      url.endsWith('/identification')
-        ? Response.json({ status: false, message: 'Invalid BVN' }, { status: 400 })
-        : url.endsWith('/customer') && init.method === 'POST'
-          ? ok({ customer_code: 'CUS_5' })
-          : ok({ identified: false }),
-    );
-    expect(
-      await new PaystackPaymentsAdapter('sk_live_1', 'https://api.example.test', refused.impl).issueFixedAccount(owner),
-    ).toEqual({ status: 'failed', providerRef: 'CUS_5', reason: 'Invalid BVN' });
-  });
-
-  it('reads the account again when assigning it is refused because it was just assigned', async () => {
-    const account = { account_number: '9930000003', account_name: 'JIFFO/ADA OKAFOR', bank: { name: 'Wema Bank' } };
-    let reads = 0;
-    const { impl } = fakeFetch(({ url }) => {
-      if (url.endsWith('/dedicated_account')) {
-        return Response.json({ status: false, message: 'Customer already has a dedicated account' }, { status: 400 });
-      }
-      reads += 1;
-      return ok(reads === 1 ? { identified: true } : { identified: true, dedicated_account: account });
-    });
-    expect(
-      await new PaystackPaymentsAdapter('sk_live_1', 'https://api.example.test', impl).fixedAccountState('CUS_9'),
-    ).toMatchObject({ status: 'active', accountNumber: '9930000003' });
-  });
-
-  it('tells transfers into a dedicated account, and account events, from one-time top-ups', async () => {
+  it("takes a charge into a customer's own account number from before as any other, for the core to look up", () => {
     const adapter = new PaystackPaymentsAdapter('sk_live_secret');
+    const signed = (payload: unknown) => {
+      const body = Buffer.from(JSON.stringify(payload));
+      return adapter.parseWebhook(body, {
+        'x-paystack-signature': createHmac('sha512', 'sk_live_secret').update(body).digest('hex'),
+      });
+    };
     expect(
-      signed(adapter, 'sk_live_secret', {
-        event: 'charge.success',
-        data: { id: 1, reference: 'T1', channel: 'dedicated_nuban' },
-      }),
-    ).toMatchObject({ kind: 'fixed_deposit', paymentRef: 'T1' });
+      signed({ event: 'charge.success', data: { id: 1, reference: 'T1', channel: 'dedicated_nuban' } }),
+    ).toMatchObject({ kind: 'charge', reference: 'T1' });
+    // News about issuing one is no longer anything to act on.
     expect(
-      signed(adapter, 'sk_live_secret', {
-        event: 'charge.success',
-        data: { id: 2, reference: 'T2', authorization: { channel: 'dedicated_nuban' } },
-      }),
-    ).toMatchObject({ kind: 'fixed_deposit', paymentRef: 'T2' });
-    expect(
-      signed(adapter, 'sk_live_secret', { event: 'customeridentification.failed', data: { customer_code: 'CUS_6' } }),
-    ).toMatchObject({ kind: 'fixed_account', providerRef: 'CUS_6' });
-    expect(
-      signed(adapter, 'sk_live_secret', {
-        event: 'dedicatedaccount.assign.success',
-        data: { customer: { customer_code: 'CUS_7' } },
-      }),
-    ).toMatchObject({ kind: 'fixed_account', providerRef: 'CUS_7' });
-  });
-
-  it("doesn't take a charge Paystack shows another way as a transfer into a dedicated account", async () => {
-    const { impl } = fakeFetch(() =>
-      ok({ status: 'success', amount: 500_000, fees: 0, currency: 'NGN', channel: 'bank_transfer' }),
-    );
-    const payment = await new PaystackPaymentsAdapter('sk', 'https://api.example.test', impl).verifyFixedPayment('T1');
-    expect(payment.toFixedAccount).toBe(false);
-  });
-
-  it('confirms a transfer into a dedicated account with whose it was', async () => {
-    const { impl, calls } = fakeFetch(() =>
-      ok({
-        status: 'success',
-        amount: 1_000_000,
-        fees: 10_000,
-        currency: 'NGN',
-        channel: 'dedicated_nuban',
-        customer: { customer_code: 'CUS_8' },
-        authorization: { sender_name: 'ADA OKAFOR', sender_bank: 'GTBank' },
-      }),
-    );
-    expect(await new PaystackPaymentsAdapter('sk', 'https://api.example.test', impl).verifyFixedPayment('T9')).toEqual({
-      status: 'success',
-      amountKobo: 1_000_000,
-      feesKobo: 10_000,
-      currency: 'NGN',
-      senderName: 'ADA OKAFOR',
-      senderBank: 'GTBank',
-      providerRef: 'CUS_8',
-      channel: 'dedicated_nuban',
-      toFixedAccount: true,
-    });
-    expect(calls[0]!.url).toBe('https://api.example.test/transaction/verify/T9');
+      signed({ event: 'dedicatedaccount.assign.success', data: { customer: { customer_code: 'CUS_7' } } }),
+    ).toMatchObject({ kind: 'ignored', event: 'dedicatedaccount.assign.success' });
   });
 });
 
@@ -639,6 +700,81 @@ describe('Google maps', () => {
         status: 503,
       });
     }
+  });
+
+  it('finds the address at a spot chosen on the map with the Geocoding API, passing over a bare plus code', async () => {
+    const { impl, calls } = fakeFetch(() =>
+      Response.json({
+        status: 'OK',
+        results: [
+          { types: ['plus_code'], formatted_address: 'CF2X+Q8 Lekki, Nigeria' },
+          {
+            types: ['street_address'],
+            formatted_address: '12 Admiralty Way, Lekki Phase 1, Lekki 106104, Lagos, Nigeria',
+            geometry: { location: { lat: 6.4491, lng: 3.4705 } },
+            place_id: 'ChIJabc',
+          },
+          { types: ['neighborhood', 'political'], formatted_address: 'Lekki Phase 1, Lekki, Lagos, Nigeria' },
+        ],
+      }),
+    );
+    const maps = new GoogleMapsAdapter('key-1', impl);
+    expect(await maps.reverse({ lat: 6.449123, lng: 3.470512 })).toEqual({
+      name: '12 Admiralty Way',
+      address: '12 Admiralty Way, Lekki Phase 1, Lekki 106104, Lagos, Nigeria',
+    });
+    const url = new URL(calls[0]!.url);
+    expect(`${url.origin}${url.pathname}`).toBe('https://maps.googleapis.com/maps/api/geocode/json');
+    expect(url.searchParams.get('latlng')).toBe('6.449123,3.470512');
+    expect(url.searchParams.get('language')).toBe('en');
+    // The Geocoding API takes its key only in the address.
+    expect(url.searchParams.get('key')).toBe('key-1');
+  });
+
+  it('finds no address as null, keeps a house number written apart, and says why it failed without the key', async () => {
+    const spot = { lat: 6.5, lng: 3.37 };
+    let status = 200;
+    let body: unknown = { status: 'ZERO_RESULTS', results: [] };
+    const maps = new GoogleMapsAdapter('key-1', fakeFetch(() => Response.json(body, { status })).impl);
+    expect(await maps.reverse(spot)).toBeNull();
+    // A bare plus code, or nothing nearer than the state: nothing to call the spot by.
+    body = {
+      status: 'OK',
+      results: [
+        { types: ['plus_code'], formatted_address: 'GC2X+Q8 Lagos, Nigeria' },
+        { types: ['administrative_area_level_1', 'political'], formatted_address: 'Lagos, Nigeria' },
+        { types: ['country', 'political'], formatted_address: 'Nigeria' },
+      ],
+    };
+    expect(await maps.reverse(spot)).toBeNull();
+    body = {
+      status: 'OK',
+      results: [{ types: ['premise'], formatted_address: '5, Ajose Adeogun Street, Victoria Island, Lagos, Nigeria' }],
+    };
+    expect(await maps.reverse(spot)).toEqual({
+      name: '5 Ajose Adeogun Street',
+      address: '5, Ajose Adeogun Street, Victoria Island, Lagos, Nigeria',
+    });
+    // Google answers a refused key or a used-up quota with 200 and a status of its own.
+    for (const refused of ['REQUEST_DENIED', 'OVER_QUERY_LIMIT', 'INVALID_REQUEST']) {
+      body = { status: refused, error_message: 'This API key is not authorized to use this service or API.' };
+      const failed = await maps.reverse(spot).catch((e: unknown) => e);
+      expect((failed as Error).message).toBe(
+        `Google answered ${refused}: This API key is not authorized to use this service or API.`,
+      );
+    }
+    status = 500;
+    body = {};
+    await expect(maps.reverse(spot)).rejects.toThrow('Google answered 500: no details');
+    const down = new GoogleMapsAdapter('key-1', (async (url: string | URL) => {
+      throw new Error(`connect failed for ${String(url)}`);
+    }) as typeof fetch);
+    await expect(down.reverse(spot)).rejects.toThrow(/^Google could not be reached$/);
+    const broken = new GoogleMapsAdapter(
+      'key-1',
+      (async () => new Response('<html>', { status: 200 })) as typeof fetch,
+    );
+    await expect(broken.reverse(spot)).rejects.toThrow('Google sent no addresses');
   });
 });
 
@@ -894,6 +1030,59 @@ describe('Mapbox maps', () => {
     const failed = await down.locate({ query: 'Ikeja', countryCode: 'NG', kind: 'city' }).catch((e: unknown) => e);
     expect(failed).toMatchObject({ status: 503 });
     expect(JSON.stringify(failed)).not.toContain(TOKEN);
+  });
+
+  it('finds the address at a spot chosen on the map from geocoding, the most exact first', async () => {
+    const { impl, calls } = fakeFetch(() =>
+      Response.json({
+        features: [
+          {
+            geometry: { coordinates: [3.4705, 6.4491] },
+            properties: {
+              feature_type: 'address',
+              name: '12 Admiralty Way',
+              place_formatted: 'Lekki Phase 1, Lagos, Nigeria',
+              full_address: '12 Admiralty Way, Lekki Phase 1, Lagos, Nigeria',
+            },
+          },
+          { properties: { feature_type: 'neighborhood', name: 'Lekki Phase 1', place_formatted: 'Lagos, Nigeria' } },
+        ],
+      }),
+    );
+    const maps = new MapboxMapsAdapter(TOKEN, impl);
+    expect(await maps.reverse({ lat: 6.449123, lng: 3.470512 })).toEqual({
+      name: '12 Admiralty Way',
+      address: '12 Admiralty Way, Lekki Phase 1, Lagos, Nigeria',
+    });
+    const url = calls[0]!.url;
+    expect(url.startsWith('https://api.mapbox.com/search/geocode/v6/reverse?')).toBe(true);
+    expect(query(url).get('longitude')).toBe('3.470512');
+    expect(query(url).get('latitude')).toBe('6.449123');
+    // Nothing as wide as a postcode, a state or the country: none of them names a spot.
+    expect(query(url).get('types')).toBe('address,street,neighborhood,locality,place,district');
+    expect(query(url).get('language')).toBe('en');
+    expect(query(url).get('access_token')).toBe(TOKEN);
+  });
+
+  it('names a spot with no full address by its name and where it is, and says why it failed without the token', async () => {
+    const spot = { lat: 6.45, lng: 3.43 };
+    let status = 200;
+    let body: unknown = { features: [] };
+    const maps = new MapboxMapsAdapter(TOKEN, fakeFetch(() => Response.json(body, { status })).impl);
+    expect(await maps.reverse(spot)).toBeNull();
+    body = {
+      features: [{ properties: { feature_type: 'neighborhood', name: 'Ikoyi', place_formatted: 'Lagos, Nigeria' } }],
+    };
+    expect(await maps.reverse(spot)).toEqual({ name: 'Ikoyi', address: 'Ikoyi, Lagos, Nigeria' });
+    status = 401;
+    body = { message: 'Not Authorized - Invalid Token' };
+    await expect(maps.reverse(spot)).rejects.toThrow(/^Mapbox answered 401: Not Authorized - Invalid Token$/);
+    const down = new MapboxMapsAdapter(TOKEN, (async (url: string | URL) => {
+      throw new Error(`connect failed for ${String(url)}`);
+    }) as typeof fetch);
+    await expect(down.reverse(spot)).rejects.toThrow(/^Mapbox could not be reached$/);
+    const broken = new MapboxMapsAdapter(TOKEN, (async () => new Response('<html>', { status: 200 })) as typeof fetch);
+    await expect(broken.reverse(spot)).rejects.toThrow(/^Mapbox sent no addresses$/);
   });
 });
 
@@ -1161,23 +1350,228 @@ describe('Flutterwave payments', () => {
       amount: 5000,
     });
 
-    expect(await flw.verifyDeposit('jd-1')).toEqual({
+    expect(await flw.verifyPayment('jd-1')).toEqual({
       status: 'success',
       amountKobo: 500_000,
       feesKobo: 7_000,
       currency: 'NGN',
       senderName: 'ADA OBI',
       senderBank: null,
+      providerId: null,
+      card: null,
     });
     expect(calls[1]!.url).toBe('https://api.flutterwave.test/v3/transactions/verify_by_reference?tx_ref=jd-1');
 
     // Nothing paid yet means waiting; any other refusal is an error, not "waiting".
     expect(
-      (await make(fakeFetch(() => refused('No transaction was found for this id')).impl).verifyDeposit('x')).status,
+      (await make(fakeFetch(() => refused('No transaction was found for this id')).impl).verifyPayment('x')).status,
     ).toBe('pending');
     await expect(
-      make(fakeFetch(() => refused('Invalid authorization key', 401)).impl).verifyDeposit('x'),
+      make(fakeFetch(() => refused('Invalid authorization key', 401)).impl).verifyPayment('x'),
     ).rejects.toThrow(/Invalid authorization/);
+  });
+
+  it('takes card payments on the hosted checkout, in naira, and reads the card paid with', async () => {
+    const { impl, calls } = fakeFetch(({ url }) =>
+      url.endsWith('/v3/payments')
+        ? ok({ link: 'https://checkout.flutterwave.com/v3/hosted/pay/abc' })
+        : ok({
+            id: 288200108,
+            status: 'successful',
+            amount: 50,
+            app_fee: 0.7,
+            currency: 'NGN',
+            payment_type: 'card',
+            card: {
+              first_6digits: '553188',
+              last_4digits: '2950',
+              issuer: 'MASTERCARD CREDIT',
+              country: 'NG',
+              type: 'MASTERCARD',
+              token: 'flw-t1nf-abc',
+              expiry: '09/32',
+            },
+          }),
+    );
+    const flw = make(impl);
+    expect(
+      await flw.startCardPayment({
+        reference: 'jc-1',
+        amountKobo: 5_000,
+        email: 'u@customers.jiffoapp.com',
+        callbackUrl: 'https://api.jiffo.test/v1/payments/return',
+      }),
+    ).toEqual({ checkoutUrl: 'https://checkout.flutterwave.com/v3/hosted/pay/abc' });
+    expect(calls[0]!.url).toBe('https://api.flutterwave.test/v3/payments');
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({
+      tx_ref: 'jc-1',
+      amount: 50,
+      currency: 'NGN',
+      redirect_url: 'https://api.jiffo.test/v1/payments/return',
+      payment_options: 'card',
+      customer: { email: 'u@customers.jiffoapp.com' },
+      customizations: { title: 'Jiffo' },
+    });
+    const paid = await flw.verifyPayment('jc-1');
+    expect(paid).toMatchObject({ status: 'success', amountKobo: 5_000, feesKobo: 70, providerId: '288200108' });
+    expect(paid.card).toEqual({
+      token: 'flw-t1nf-abc',
+      fingerprint: expect.stringMatching(/^[0-9a-f]{32}$/),
+      brand: 'mastercard',
+      last4: '2950',
+      expMonth: 9,
+      expYear: 2032,
+      bank: null,
+    });
+  });
+
+  it("refunds by Flutterwave's own payment id, in naira, and reads the refund", async () => {
+    let status = 'completed';
+    const { impl, calls } = fakeFetch(({ url }) =>
+      url.endsWith('/refund') ? ok({ id: 75923, status: 'pending', amount_refunded: 50 }) : ok({ id: 75923, status }),
+    );
+    const flw = make(impl);
+    expect(await flw.refund({ reference: 'jc-1', providerId: '288200108', amountKobo: 5_000 })).toEqual({
+      refundId: '75923',
+      status: 'pending',
+    });
+    expect(calls[0]!.url).toBe('https://api.flutterwave.test/v3/transactions/288200108/refund');
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({ amount: 50 });
+    expect(await flw.verifyRefund('75923')).toEqual({ status: 'processed', reason: 'completed' });
+    expect(calls[1]!.url).toBe('https://api.flutterwave.test/v3/refunds/75923');
+    status = 'pending-bank-transfer';
+    expect((await flw.verifyRefund('75923')).status).toBe('pending');
+    // Flutterwave's own example of a finished card refund.
+    status = 'completed-mpgs';
+    expect((await flw.verifyRefund('75923')).status).toBe('processed');
+    status = 'failed';
+    expect((await flw.verifyRefund('75923')).status).toBe('failed');
+    // Flutterwave refunds by its own id for the payment: without it, there is nothing to ask.
+    await expect(flw.refund({ reference: 'jc-1', providerId: null, amountKobo: 5_000 })).rejects.toThrow(/id/);
+    // Flutterwave has nothing to call when a card is removed.
+    await flw.forgetCard('flw-t1nf-abc');
+    expect(calls).toHaveLength(5);
+  });
+
+  it('charges a saved card by its token, in naira, and takes a refusal as declined', async () => {
+    let answer = () => ok({ id: 4_975_011, tx_ref: 'je-1', status: 'successful', amount: 2_750 });
+    const { impl, calls } = fakeFetch(() => answer());
+    const flw = make(impl);
+    const charge = { reference: 'je-1', amountKobo: 275_000, token: 'flw-t1nf-abc', email: 'u@customers.jiffoapp.com' };
+    expect(await flw.chargeCard(charge)).toEqual({ status: 'success', actionUrl: null, reason: null });
+    expect(calls[0]!.url).toBe('https://api.flutterwave.test/v3/tokenized-charges');
+    expect(calls[0]!.init.method).toBe('POST');
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({
+      token: 'flw-t1nf-abc',
+      currency: 'NGN',
+      country: 'NG',
+      amount: 2_750,
+      email: 'u@customers.jiffoapp.com',
+      tx_ref: 'je-1',
+    });
+    answer = () => ok({ id: 4_975_012, tx_ref: 'je-1', status: 'failed', processor_response: 'Declined' });
+    expect(await flw.chargeCard(charge)).toEqual({ status: 'failed', actionUrl: null, reason: 'Declined' });
+    answer = () => refused('Insufficient funds');
+    expect(await flw.chargeCard(charge)).toEqual({ status: 'failed', actionUrl: null, reason: 'Insufficient funds' });
+    answer = () => ok({ id: 4_975_013, tx_ref: 'je-1', status: 'pending' });
+    expect(await flw.chargeCard(charge)).toEqual({ status: 'pending', actionUrl: null, reason: null });
+    // The bank wants the customer to confirm it, on the page Flutterwave gives.
+    answer = () =>
+      new Response(
+        JSON.stringify({
+          status: 'success',
+          message: 'Charge initiated',
+          data: { id: 4_975_014, tx_ref: 'je-1', status: 'pending' },
+          meta: { authorization: { mode: 'redirect', redirect: 'https://checkout.flutterwave.test/auth/je-1' } },
+        }),
+      );
+    expect(await flw.chargeCard(charge)).toEqual({
+      status: 'pending',
+      actionUrl: 'https://checkout.flutterwave.test/auth/je-1',
+      reason: null,
+    });
+    // Only a secure page is handed on.
+    answer = () =>
+      new Response(
+        JSON.stringify({
+          status: 'success',
+          message: 'Charge initiated',
+          data: { id: 4_975_015, tx_ref: 'je-1', status: 'pending' },
+          meta: { authorization: { mode: 'redirect', redirect: 'http://checkout.flutterwave.test/auth/je-1' } },
+        }),
+      );
+    expect(await flw.chargeCard(charge)).toEqual({ status: 'pending', actionUrl: null, reason: null });
+    // A fault at Flutterwave, or a reference it already has from an earlier try: it may have been taken.
+    for (const [message, status] of [
+      ['Server error', 500],
+      ['Duplicate transaction reference', 400],
+    ] as const) {
+      answer = () => refused(message, status);
+      await expect(flw.chargeCard(charge)).rejects.toThrow();
+    }
+  });
+
+  it('gives a USSD code to dial from the bank picked, in naira', async () => {
+    const { impl, calls } = fakeFetch(
+      () =>
+        new Response(
+          JSON.stringify({
+            status: 'success',
+            message: 'Charge initiated',
+            data: { id: 1_254_764, tx_ref: 'je-4', status: 'pending', payment_code: '9858', amount: 2_750 },
+            meta: { authorization: { mode: 'ussd', note: '*737*000*9858#' } },
+          }),
+        ),
+    );
+    const flw = make(impl);
+    expect(await flw.ussdBanks()).toEqual(
+      expect.arrayContaining([
+        { code: '058', name: 'GTBank' },
+        { code: '057', name: 'Zenith Bank' },
+        { code: '044', name: 'Access Bank' },
+      ]),
+    );
+    expect(
+      await flw.startUssdPayment({
+        reference: 'je-4',
+        amountKobo: 275_000,
+        email: 'u@customers.jiffoapp.com',
+        bank: '058',
+      }),
+    ).toEqual({ code: '*737*000*9858#' });
+    expect(calls[0]!.url).toBe('https://api.flutterwave.test/v3/charges?type=ussd');
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({
+      tx_ref: 'je-4',
+      account_bank: '058',
+      amount: 2_750,
+      currency: 'NGN',
+      email: 'u@customers.jiffoapp.com',
+    });
+    const bare = make(fakeFetch(() => ok({ id: 1, tx_ref: 'je-5', status: 'pending' })).impl);
+    await expect(
+      bare.startUssdPayment({ reference: 'je-5', amountKobo: 1, email: 'u@customers.jiffoapp.com', bank: '058' }),
+    ).rejects.toThrow(/no USSD code/);
+  });
+
+  it("lists a payment's refunds by Flutterwave's own id for it, in kobo", async () => {
+    const { impl, calls } = fakeFetch(() =>
+      ok([
+        { id: 258505, amount_refunded: 50, status: 'completed-mpgs', transaction_id: 288200108 },
+        { id: 258506, amount_refunded: 20.5, status: 'pending', transaction_id: 288200108 },
+        { id: 258507, amount_refunded: 50, status: 'pending', transaction_id: 1 },
+        // Flutterwave's refund call names the payment tx_id instead: read either way.
+        { id: 258508, amount_refunded: 50, status: 'completed', tx_id: 288200108 },
+        { id: 258509, amount_refunded: 50, status: 'completed' },
+      ]),
+    );
+    const flw = make(impl);
+    expect(await flw.listRefunds({ reference: 'jc-1', providerId: '288200108' })).toEqual([
+      { refundId: '258505', amountKobo: 5_000, status: 'processed' },
+      { refundId: '258506', amountKobo: 2_050, status: 'pending' },
+      { refundId: '258508', amountKobo: 5_000, status: 'processed' },
+    ]);
+    expect(calls[0]!.url).toBe('https://api.flutterwave.test/v3/refunds?id=288200108');
+    await expect(flw.listRefunds({ reference: 'jc-1', providerId: null })).rejects.toThrow(/id/);
   });
 
   it('pays out to bank details and looks transfers up by their id, or by our reference', async () => {
@@ -1232,7 +1626,7 @@ describe('Flutterwave payments', () => {
     const body = Buffer.from(
       JSON.stringify({ event: 'charge.completed', data: { id: 1, tx_ref: 'jd-1', status: 'successful' } }),
     );
-    expect(flw.parseWebhook(body, { 'verif-hash': 'hash-123' })).toMatchObject({ kind: 'deposit', reference: 'jd-1' });
+    expect(flw.parseWebhook(body, { 'verif-hash': 'hash-123' })).toMatchObject({ kind: 'charge', reference: 'jd-1' });
     expect(flw.parseWebhook(body, { 'verif-hash': 'nope' })).toBeNull();
     expect(flw.parseWebhook(body, {})).toBeNull();
     const transfer = Buffer.from(JSON.stringify({ event: 'transfer.completed', data: { id: 2, reference: 'jp-1' } }));
@@ -1244,44 +1638,7 @@ describe('Flutterwave payments', () => {
     const b = flw.parseWebhook(Buffer.from('{"event":"x","data":{"n":2}}'), { 'verif-hash': 'hash-123' })!;
     expect(a.eventKey).not.toBe(b.eventKey);
   });
-  it('issues a permanent account with the BVN, keyed by our reference for the customer', async () => {
-    const { impl, calls } = fakeFetch(() =>
-      ok({ account_number: '7824822528', bank_name: 'WEMA BANK', order_ref: 'URF_1', flw_ref: 'FLW-1' }),
-    );
-    const state = await make(impl).issueFixedAccount({
-      ownerRef: 'jva-u1',
-      email: 'u1@customers.jiffoapp.com',
-      firstName: 'Ada',
-      lastName: 'Okafor',
-      phone: '+2348030000000',
-      bvn: '22212345678',
-    });
-    expect(state).toEqual({
-      status: 'active',
-      providerRef: 'URF_1',
-      accountNumber: '7824822528',
-      accountName: 'Jiffo Ada Okafor',
-      bankName: 'WEMA BANK',
-    });
-    expect(JSON.parse(String(calls[0]!.init.body))).toMatchObject({
-      is_permanent: true,
-      bvn: '22212345678',
-      tx_ref: 'jva-u1',
-      firstname: 'Ada',
-      lastname: 'Okafor',
-    });
-    const failed = await make(fakeFetch(() => refused('BVN is invalid')).impl).issueFixedAccount({
-      ownerRef: 'jva-u2',
-      email: 'e',
-      firstName: 'A',
-      lastName: 'B',
-      phone: 'p',
-      bvn: '1',
-    });
-    expect(failed).toEqual({ status: 'failed', providerRef: null, reason: 'BVN is invalid' });
-  });
-
-  it('credits a transfer into a permanent account by its transaction id, with whose account it was', async () => {
+  it("takes a transfer into a customer's permanent account from before as a charge, by its tx_ref", () => {
     const flw = make(fakeFetch(() => ok({})).impl);
     const body = Buffer.from(
       JSON.stringify({
@@ -1290,31 +1647,8 @@ describe('Flutterwave payments', () => {
       }),
     );
     expect(flw.parseWebhook(body, { 'verif-hash': 'hash-123' })).toMatchObject({
-      kind: 'fixed_deposit',
-      paymentRef: '99',
+      kind: 'charge',
+      reference: 'jva-6f1c2e7a-1b2c-4d3e-8f90-a1b2c3d4e5f6-m1',
     });
-    // A tx_ref that only looks like ours is a one-time top-up's.
-    const lookalike = Buffer.from(JSON.stringify({ event: 'charge.completed', data: { id: 98, tx_ref: 'jva-x' } }));
-    expect(flw.parseWebhook(lookalike, { 'verif-hash': 'hash-123' })).toMatchObject({ kind: 'deposit' });
-    const { impl, calls } = fakeFetch(() =>
-      ok({
-        status: 'successful',
-        amount: 2500,
-        app_fee: 25,
-        currency: 'NGN',
-        tx_ref: 'jva-u1',
-        meta: { originatorname: 'ADA OKAFOR', bankname: 'GTBank' },
-      }),
-    );
-    expect(await make(impl).verifyFixedPayment('99')).toEqual({
-      status: 'success',
-      amountKobo: 250_000,
-      feesKobo: 2_500,
-      currency: 'NGN',
-      senderName: 'ADA OKAFOR',
-      senderBank: 'GTBank',
-      ownerRef: 'jva-u1',
-    });
-    expect(calls[0]!.url).toBe('https://api.flutterwave.test/v3/transactions/99/verify');
   });
 });

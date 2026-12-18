@@ -41,17 +41,27 @@ export function waitingCopy(input: {
 }
 
 /**
- * Whether to ask the customer to raise the fee or keep waiting (M8): once it has waited the country's time for its
- * kind (Settings, Timers), as the server's push does. Never for one scheduled ahead, nor once anything changed
- * since it was sent (its fee raised, or back from an agent), nor without the settings to say when.
+ * Whether to ask the customer to raise the fee or keep waiting (M8): when the server says it asks (raisePromptAt),
+ * as its push does. From an older server that doesn't say: once it has waited the country's time for its kind
+ * (Settings, Timers) since it was sent. Never then for one scheduled ahead, nor once anything changed since it was
+ * sent (its fee raised, or back from an agent), nor without the settings to say when.
  */
 export function raisePromptDue(
-  errand: { createdAt: string; urgent: boolean; feeRaised: boolean },
+  errand: {
+    createdAt: string;
+    urgent: boolean;
+    feeRaised: boolean;
+    /** When the server asks, or null if it won't (the single errand view; an older API sends none). */
+    raisePromptAt?: string | null;
+  },
   /** The errand's schedule, ahead or come: one scheduled is never prompted, as the server never prompts it. */
   scheduledFor: string | null,
   timers: { raisePricePromptMinutes: number; boardRaisePromptMinutes: number } | undefined,
   now: number,
 ) {
+  if (errand.raisePromptAt !== undefined) {
+    return errand.raisePromptAt !== null && now >= Date.parse(errand.raisePromptAt);
+  }
   if (!timers || scheduledFor || errand.feeRaised) return false;
   const minutes = errand.urgent ? timers.raisePricePromptMinutes : timers.boardRaisePromptMinutes;
   return now - Date.parse(errand.createdAt) >= minutes * 60_000;

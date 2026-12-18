@@ -2688,121 +2688,6 @@
         ]
       }
     },
-    "/v1/admin/id-checks": {
-      "get": {
-        "operationId": "AdminController.listIdChecks",
-        "tags": [
-          "Admin"
-        ],
-        "security": [
-          {
-            "admin": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "country",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 2,
-              "maxLength": 2
-            }
-          },
-          {
-            "name": "status",
-            "in": "query",
-            "schema": {
-              "default": "review",
-              "type": "string",
-              "enum": [
-                "review",
-                "checking",
-                "failed",
-                "verified",
-                "declined"
-              ]
-            }
-          },
-          {
-            "name": "q",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "maxLength": 80
-            }
-          },
-          {
-            "name": "before",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "maxLength": 200
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "schema": {
-              "default": 50,
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 100
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Done"
-          },
-          "default": {
-            "description": "An error"
-          }
-        },
-        "x-rate-limit": "default",
-        "x-permission": [
-          "read"
-        ]
-      }
-    },
-    "/v1/admin/id-checks/counts": {
-      "get": {
-        "operationId": "AdminController.idCheckCounts",
-        "tags": [
-          "Admin"
-        ],
-        "security": [
-          {
-            "admin": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "country",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 2,
-              "maxLength": 2
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Done"
-          },
-          "default": {
-            "description": "An error"
-          }
-        },
-        "x-rate-limit": "default",
-        "x-permission": [
-          "read"
-        ]
-      }
-    },
     "/v1/admin/matching": {
       "get": {
         "operationId": "AdminController.matchingDashboard",
@@ -3099,7 +2984,6 @@
                   "account": {
                     "type": "string",
                     "enum": [
-                      "customer_wallet",
                       "agent_available"
                     ]
                   },
@@ -3158,9 +3042,9 @@
         ]
       }
     },
-    "/v1/admin/money/deposits": {
+    "/v1/admin/money/payments": {
       "get": {
-        "operationId": "AdminController.moneyDeposits",
+        "operationId": "AdminController.moneyPayments",
         "tags": [
           "Admin"
         ],
@@ -3215,7 +3099,6 @@
               "enum": [
                 "all",
                 "pending",
-                "expired",
                 "failed",
                 "mismatch"
               ]
@@ -3737,72 +3620,6 @@
                     "enum": [
                       "approve",
                       "reject",
-                      "reopen"
-                    ]
-                  },
-                  "note": {
-                    "type": "string",
-                    "minLength": 5,
-                    "maxLength": 1000
-                  }
-                },
-                "required": [
-                  "decision",
-                  "note"
-                ],
-                "additionalProperties": false
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Done"
-          },
-          "default": {
-            "description": "An error"
-          }
-        },
-        "x-rate-limit": "default",
-        "x-permission": [
-          "verify"
-        ]
-      }
-    },
-    "/v1/admin/people/{id}/identity": {
-      "post": {
-        "operationId": "AdminController.decideIdentity",
-        "tags": [
-          "Admin"
-        ],
-        "security": [
-          {
-            "admin": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "decision": {
-                    "type": "string",
-                    "enum": [
-                      "verify",
-                      "decline",
                       "reopen"
                     ]
                   },
@@ -6767,13 +6584,27 @@
                       ],
                       "additionalProperties": false
                     }
+                  },
+                  "payWith": {
+                    "type": "string",
+                    "enum": [
+                      "card",
+                      "transfer",
+                      "ussd"
+                    ]
+                  },
+                  "cardId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                   }
                 },
                 "required": [
                   "categoryKey",
                   "description",
                   "feeKobo",
-                  "stops"
+                  "stops",
+                  "payWith"
                 ],
                 "additionalProperties": false
               }
@@ -6993,6 +6824,63 @@
         "x-rate-limit": "default"
       }
     },
+    "/v1/errands/{id}/card": {
+      "put": {
+        "operationId": "ErrandsController.useCard",
+        "tags": [
+          "Errands"
+        ],
+        "security": [
+          {
+            "app": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "cardId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  }
+                },
+                "required": [
+                  "cardId"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done"
+          },
+          "default": {
+            "description": "An error"
+          }
+        },
+        "x-rate-limit": "paid",
+        "x-apps": [
+          "customer"
+        ]
+      }
+    },
     "/v1/errands/{id}/events": {
       "get": {
         "operationId": "ErrandsController.events",
@@ -7070,6 +6958,61 @@
                       "type": "string"
                     },
                     "additionalProperties": {}
+                  },
+                  "pay": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "method": {
+                            "type": "string",
+                            "const": "card"
+                          },
+                          "cardId": {
+                            "type": "string",
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          }
+                        },
+                        "required": [
+                          "method",
+                          "cardId"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "method": {
+                            "type": "string",
+                            "const": "transfer"
+                          }
+                        },
+                        "required": [
+                          "method"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "method": {
+                            "type": "string",
+                            "const": "ussd"
+                          },
+                          "bank": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 20
+                          }
+                        },
+                        "required": [
+                          "method",
+                          "bank"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
                   }
                 },
                 "required": [
@@ -7268,6 +7211,130 @@
         "x-rate-limit": "default"
       }
     },
+    "/v1/errands/{id}/pay": {
+      "post": {
+        "operationId": "ErrandsController.pay",
+        "tags": [
+          "Errands"
+        ],
+        "security": [
+          {
+            "app": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "method": {
+                    "type": "string",
+                    "enum": [
+                      "card",
+                      "transfer",
+                      "ussd"
+                    ]
+                  },
+                  "cardId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "bank": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 20
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done"
+          },
+          "default": {
+            "description": "An error"
+          }
+        },
+        "x-rate-limit": "paid",
+        "x-apps": [
+          "customer"
+        ]
+      }
+    },
+    "/v1/errands/{id}/payments/confirm": {
+      "post": {
+        "operationId": "ErrandsController.confirmPayment",
+        "tags": [
+          "Errands"
+        ],
+        "security": [
+          {
+            "app": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "reference": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  }
+                },
+                "required": [
+                  "reference"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done"
+          },
+          "default": {
+            "description": "An error"
+          }
+        },
+        "x-rate-limit": "paid",
+        "x-apps": [
+          "customer"
+        ]
+      }
+    },
     "/v1/errands/{id}/pin": {
       "get": {
         "operationId": "ErrandsController.pin",
@@ -7395,6 +7462,61 @@
                     "type": "integer",
                     "exclusiveMinimum": 0,
                     "maximum": 10000000
+                  },
+                  "pay": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "method": {
+                            "type": "string",
+                            "const": "card"
+                          },
+                          "cardId": {
+                            "type": "string",
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          }
+                        },
+                        "required": [
+                          "method",
+                          "cardId"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "method": {
+                            "type": "string",
+                            "const": "transfer"
+                          }
+                        },
+                        "required": [
+                          "method"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "method": {
+                            "type": "string",
+                            "const": "ussd"
+                          },
+                          "bank": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 20
+                          }
+                        },
+                        "required": [
+                          "method",
+                          "bank"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
                   }
                 },
                 "required": [
@@ -7413,7 +7535,7 @@
             "description": "An error"
           }
         },
-        "x-rate-limit": "default",
+        "x-rate-limit": "paid",
         "x-apps": [
           "customer"
         ]
@@ -7426,15 +7548,6 @@
           "IdentityProvider"
         ],
         "security": [],
-        "parameters": [
-          {
-            "name": "for",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
         "responses": {
           "200": {
             "description": "Done"
@@ -7524,108 +7637,6 @@
         "x-rate-limit": "default"
       }
     },
-    "/v1/me/identity": {
-      "get": {
-        "operationId": "CustomerIdentityController.view",
-        "tags": [
-          "CustomerIdentity"
-        ],
-        "security": [
-          {
-            "app": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Done"
-          },
-          "default": {
-            "description": "An error"
-          }
-        },
-        "x-rate-limit": "default",
-        "x-apps": [
-          "customer"
-        ]
-      },
-      "post": {
-        "operationId": "CustomerIdentityController.start",
-        "tags": [
-          "CustomerIdentity"
-        ],
-        "security": [
-          {
-            "app": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "idType": {
-                    "type": "string",
-                    "maxLength": 30
-                  },
-                  "idNumber": {
-                    "type": "string",
-                    "maxLength": 40
-                  },
-                  "consent": {
-                    "type": "boolean",
-                    "const": true
-                  }
-                },
-                "required": [
-                  "idType",
-                  "consent"
-                ],
-                "additionalProperties": false
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Done"
-          },
-          "default": {
-            "description": "An error"
-          }
-        },
-        "x-rate-limit": "default",
-        "x-apps": [
-          "customer"
-        ]
-      }
-    },
-    "/v1/me/identity/finish": {
-      "post": {
-        "operationId": "CustomerIdentityController.finish",
-        "tags": [
-          "CustomerIdentity"
-        ],
-        "security": [
-          {
-            "app": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Done"
-          },
-          "default": {
-            "description": "An error"
-          }
-        },
-        "x-rate-limit": "default",
-        "x-apps": [
-          "customer"
-        ]
-      }
-    },
     "/v1/me/pin": {
       "put": {
         "operationId": "DeviceSecurityController.setPin",
@@ -7712,6 +7723,243 @@
             "app": []
           }
         ],
+        "responses": {
+          "200": {
+            "description": "Done"
+          },
+          "default": {
+            "description": "An error"
+          }
+        },
+        "x-rate-limit": "default"
+      }
+    },
+    "/v1/payment-methods": {
+      "get": {
+        "operationId": "CardsController.list",
+        "tags": [
+          "Cards"
+        ],
+        "security": [
+          {
+            "app": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done"
+          },
+          "default": {
+            "description": "An error"
+          }
+        },
+        "x-rate-limit": "default",
+        "x-apps": [
+          "customer"
+        ]
+      }
+    },
+    "/v1/payment-methods/cards": {
+      "post": {
+        "operationId": "CardsController.start",
+        "tags": [
+          "Cards"
+        ],
+        "security": [
+          {
+            "app": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "returnTo": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500
+                  },
+                  "requestId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  }
+                },
+                "required": [
+                  "returnTo"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Done"
+          },
+          "default": {
+            "description": "An error"
+          }
+        },
+        "x-rate-limit": "paid",
+        "x-apps": [
+          "customer"
+        ]
+      }
+    },
+    "/v1/payment-methods/cards/confirm": {
+      "post": {
+        "operationId": "CardsController.confirm",
+        "tags": [
+          "Cards"
+        ],
+        "security": [
+          {
+            "app": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "reference": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  }
+                },
+                "required": [
+                  "reference"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done"
+          },
+          "default": {
+            "description": "An error"
+          }
+        },
+        "x-rate-limit": "paid",
+        "x-apps": [
+          "customer"
+        ]
+      }
+    },
+    "/v1/payment-methods/cards/{id}": {
+      "delete": {
+        "operationId": "CardsController.remove",
+        "tags": [
+          "Cards"
+        ],
+        "security": [
+          {
+            "app": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done"
+          },
+          "default": {
+            "description": "An error"
+          }
+        },
+        "x-rate-limit": "default",
+        "x-apps": [
+          "customer"
+        ]
+      }
+    },
+    "/v1/payment-methods/cards/{id}/default": {
+      "post": {
+        "operationId": "CardsController.makeDefault",
+        "tags": [
+          "Cards"
+        ],
+        "security": [
+          {
+            "app": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done"
+          },
+          "default": {
+            "description": "An error"
+          }
+        },
+        "x-rate-limit": "default",
+        "x-apps": [
+          "customer"
+        ]
+      }
+    },
+    "/v1/payment-methods/ussd-banks": {
+      "get": {
+        "operationId": "CardsController.ussdBanks",
+        "tags": [
+          "Cards"
+        ],
+        "security": [
+          {
+            "app": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done"
+          },
+          "default": {
+            "description": "An error"
+          }
+        },
+        "x-rate-limit": "default",
+        "x-apps": [
+          "customer"
+        ]
+      }
+    },
+    "/v1/payments/return": {
+      "get": {
+        "operationId": "PaymentReturnController.back",
+        "tags": [
+          "PaymentReturn"
+        ],
+        "security": [],
         "responses": {
           "200": {
             "description": "Done"
@@ -7846,6 +8094,48 @@
             "schema": {
               "type": "string",
               "maxLength": 64
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done"
+          },
+          "default": {
+            "description": "An error"
+          }
+        },
+        "x-rate-limit": "paid"
+      }
+    },
+    "/v1/places/reverse": {
+      "get": {
+        "operationId": "PlacesController.reverse",
+        "tags": [
+          "Places"
+        ],
+        "security": [
+          {
+            "app": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "lat",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^-?\\d{1,3}(\\.\\d{1,15})?$"
+            }
+          },
+          {
+            "name": "lng",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^-?\\d{1,3}(\\.\\d{1,15})?$"
             }
           }
         ],
@@ -8103,192 +8393,9 @@
             "description": "An error"
           }
         },
-        "x-rate-limit": "default"
-      }
-    },
-    "/v1/wallet/deposits": {
-      "get": {
-        "operationId": "MoneyController.listDeposits",
-        "tags": [
-          "Money"
-        ],
-        "security": [
-          {
-            "app": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Done"
-          },
-          "default": {
-            "description": "An error"
-          }
-        },
         "x-rate-limit": "default",
         "x-apps": [
-          "customer"
-        ]
-      },
-      "post": {
-        "operationId": "MoneyController.deposit",
-        "tags": [
-          "Money"
-        ],
-        "security": [
-          {
-            "app": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "amountKobo": {
-                    "type": "integer",
-                    "exclusiveMinimum": 0,
-                    "maximum": 100000000000
-                  },
-                  "requestId": {
-                    "type": "string",
-                    "format": "uuid",
-                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                  }
-                },
-                "required": [
-                  "amountKobo"
-                ],
-                "additionalProperties": false
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Done"
-          },
-          "default": {
-            "description": "An error"
-          }
-        },
-        "x-rate-limit": "default",
-        "x-apps": [
-          "customer"
-        ]
-      }
-    },
-    "/v1/wallet/deposits/{id}": {
-      "get": {
-        "operationId": "MoneyController.getDeposit",
-        "tags": [
-          "Money"
-        ],
-        "security": [
-          {
-            "app": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Done"
-          },
-          "default": {
-            "description": "An error"
-          }
-        },
-        "x-rate-limit": "default",
-        "x-apps": [
-          "customer"
-        ]
-      }
-    },
-    "/v1/wallet/fixed-account": {
-      "post": {
-        "operationId": "MoneyController.issueFixedAccount",
-        "tags": [
-          "Money"
-        ],
-        "security": [
-          {
-            "app": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "bvn": {
-                    "type": "string",
-                    "pattern": "^\\d{11}$"
-                  },
-                  "bankCode": {
-                    "type": "string",
-                    "minLength": 2,
-                    "maxLength": 10
-                  },
-                  "accountNumber": {
-                    "type": "string",
-                    "pattern": "^\\d{10}$"
-                  }
-                },
-                "additionalProperties": false
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Done"
-          },
-          "default": {
-            "description": "An error"
-          }
-        },
-        "x-rate-limit": "default",
-        "x-apps": [
-          "customer"
-        ]
-      }
-    },
-    "/v1/wallet/top-up": {
-      "get": {
-        "operationId": "MoneyController.topUpOptions",
-        "tags": [
-          "Money"
-        ],
-        "security": [
-          {
-            "app": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Done"
-          },
-          "default": {
-            "description": "An error"
-          }
-        },
-        "x-rate-limit": "default",
-        "x-apps": [
-          "customer"
+          "agent"
         ]
       }
     },
@@ -8332,7 +8439,10 @@
             "description": "An error"
           }
         },
-        "x-rate-limit": "default"
+        "x-rate-limit": "default",
+        "x-apps": [
+          "agent"
+        ]
       }
     },
     "/v1/wallet/withdrawals": {

@@ -33,6 +33,7 @@ export class NotConfiguredMaps implements MapsAdapter {
   autocomplete = refuse('maps');
   place = refuse('maps');
   locate = refuse('maps');
+  reverse = refuse('maps');
   route = refuse('maps');
   travelTimes = refuse('maps');
 }
@@ -50,7 +51,15 @@ export class NotConfiguredStorage implements StorageAdapter {
 export class NotConfiguredPayments implements PaymentsAdapter {
   readonly name = 'none';
   createTransferDeposit = refuse('payments');
-  verifyDeposit = refuse('payments');
+  verifyPayment = refuse('payments');
+  startCardPayment = refuse('payments');
+  chargeCard = refuse('payments');
+  ussdBanks = refuse('payments');
+  startUssdPayment = refuse('payments');
+  refund = refuse('payments');
+  verifyRefund = refuse('payments');
+  listRefunds = refuse('payments');
+  forgetCard = refuse('payments');
   listBanks = refuse('payments');
   resolveAccount = refuse('payments');
   createRecipient = refuse('payments');

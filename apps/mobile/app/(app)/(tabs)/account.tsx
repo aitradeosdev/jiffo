@@ -9,7 +9,6 @@ import { useCountryConfig } from '@/api/useCountryConfig';
 import { useResource } from '@/api/useResource';
 import { useRealtimeEvent } from '@/realtime/realtime';
 import { VARIANT } from '@/config';
-import { useCustomerIdentity } from '@/identity/customer';
 import { useColors } from '@/theme/theme';
 import { fonts } from '@/theme/tokens';
 import { Text } from '@/ui/kit';
@@ -17,6 +16,9 @@ import { Avatar, Icon } from '@/ui/parts';
 import { TabPage } from '@/ui/tab-page';
 import { pausedNote, standingFigures, type Standing } from '@/agent/standing';
 import { useEmergency } from '@/safety/use-emergency';
+import { AgentsSeeYou } from '@/account/agents-see-you';
+import type { SavedCard } from '@/payments/cards';
+import { PaymentMethods } from '@/payments/payment-methods';
 
 interface Stats {
   ratingAvg: number | null;
@@ -25,7 +27,10 @@ interface Stats {
   disputes: number;
 }
 
-/** Account, after the prototype: who you are, your numbers, settings, and signing out. */
+/**
+ * Account, after the prototype: who you are (for customers, with how agents see them), your numbers, how you pay or
+ * what you set as an agent, and signing out.
+ */
 export default function Account() {
   const c = useColors();
   const { api, user, signOut } = useSession();
@@ -33,6 +38,9 @@ export default function Account() {
   const stats = useResource<Stats>('/v1/me/stats');
   // An agent's acceptance rate, completion rate and errands left this week, beside their rating (M9).
   const standing = useResource<Standing>(VARIANT === 'agent' ? '/v1/agent/standing' : null);
+  // The customer's saved cards, kept here rather than on a page of their own.
+  const cards = useResource<{ cards: SavedCard[] }>(VARIANT === 'agent' ? null : '/v1/payment-methods');
+  const [seen, setSeen] = useState(false);
   useRealtimeEvent('offers.paused', standing.reloadSoon);
   // The pause's note goes once it has ended, the screen left open or not.
   const pausedUntil = standing.data?.offersPausedUntil ?? null;
@@ -97,20 +105,41 @@ export default function Account() {
       refreshing={stats.refreshing}
       onRefresh={() => {
         void standing.refresh();
+        void cards.refresh();
         return stats.refresh();
       }}
     >
-      <View style={styles.acchead}>
-        <Avatar name={user?.firstName} size={62} />
-        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-          <Text style={styles.name} accessibilityRole="header" numberOfLines={2}>
-            {name}
-          </Text>
-          <Text variant="small" tone="ink3">
-            {user ? formatE164(user.phone, config?.country.phonePrefix ?? '') : '…'}
-          </Text>
+      {agent ? (
+        <View style={styles.acchead}>
+          <Avatar name={user?.firstName} size={62} />
+          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+            <Text style={styles.name} accessibilityRole="header" numberOfLines={2}>
+              {name}
+            </Text>
+            <Text variant="small" tone="ink3">
+              {user ? formatE164(user.phone, config?.country.phonePrefix ?? '') : '…'}
+            </Text>
+          </View>
         </View>
-      </View>
+      ) : (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`${name}. See how agents see you`}
+          onPress={() => setSeen(true)}
+          style={({ pressed }) => [styles.acchead, pressed && { opacity: 0.6 }]}
+        >
+          <Avatar name={user?.firstName} size={62} />
+          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+            <Text style={styles.name} numberOfLines={2}>
+              {name}
+            </Text>
+            <Text variant="small" tone="ink3">
+              See how agents see you
+            </Text>
+          </View>
+          <Icon name="chev" size={20} color={c.ink3} />
+        </Pressable>
+      )}
 
       <View style={styles.stats}>
         <Stat
@@ -135,11 +164,7 @@ export default function Account() {
         </>
       ) : null}
 
-      {agent ? null : (
-        <View style={styles.menu}>
-          <CustomerIdRow />
-        </View>
-      )}
+      {agent ? null : <PaymentMethods cards={cards} />}
 
       {agent ? (
         <View style={styles.menu}>
@@ -171,6 +196,7 @@ export default function Account() {
       <Text variant="note" tone="ink3">
         {agent ? 'Jiffo Agent' : 'Jiffo'} {Constants.expoConfig?.version ?? ''}
       </Text>
+      {agent ? null : <AgentsSeeYou visible={seen} onClose={() => setSeen(false)} user={user} stats={s} />}
     </TabPage>
   );
 }
@@ -185,21 +211,6 @@ function Stat({ value, label }: { value: string; label: string }) {
       </Text>
     </View>
   );
-}
-
-/** The customer's identity check: verified, being checked, or still to do. */
-function CustomerIdRow() {
-  const { identity } = useCustomerIdentity();
-  // Left out where the country doesn't ask for the check, unless the customer already passed one.
-  if (identity && identity.required === false && identity.status !== 'verified') return null;
-  const label = !identity
-    ? 'Your ID'
-    : identity.status === 'verified'
-      ? 'ID verified'
-      : identity.status === 'checking' || identity.status === 'review'
-        ? 'ID being checked'
-        : 'Verify your ID';
-  return <MenuRow icon="verified" label={label} onPress={() => router.push('/verify')} />;
 }
 
 /** The emergency button, at any time, on no errand (docs/security-plan.md, E9). */

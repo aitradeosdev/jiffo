@@ -3,7 +3,7 @@ import { io, type Socket } from 'socket.io-client';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { agentPresence } from '../src/db/schema';
-import { act, balanceOf, createErrand, createTestApp, fund, signIn, type Person, type TestApp } from './helpers';
+import { act, balanceOf, createErrand, createTestApp, savedCard, signIn, type Person, type TestApp } from './helpers';
 
 describe('agent presence and live location', () => {
   let t: TestApp;
@@ -13,7 +13,7 @@ describe('agent presence and live location', () => {
   beforeAll(async () => {
     t = await createTestApp();
     customer = await signIn(t, 'customer');
-    await fund(t, customer, 20_000_000);
+    await savedCard(t, customer);
   });
   afterAll(async () => {
     sockets.forEach((s) => s.close());

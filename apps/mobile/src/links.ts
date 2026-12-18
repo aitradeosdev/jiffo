@@ -4,11 +4,11 @@
  */
 
 /**
- * The only screens another app or a web page may open: the app's start, and the identity check's way back
- * from the provider's page (the API's identity/done page links there). Nothing else is reached from outside,
- * and no link carries parameters into the app.
+ * The only screens another app or a web page may open: the app's start, and the ways back from the providers'
+ * pages: the identity check's (the API's identity/done page links there) and the card payment's (its
+ * payments/return page). Nothing else is reached from outside, and no link carries parameters into the app.
  */
-const FROM_OUTSIDE = new Set(['/', '/identity-done']);
+const FROM_OUTSIDE = new Set(['/', '/identity-done', '/payment-done']);
 
 /** Where a link from outside opens the app: an allowed screen, or else the start. */
 export function safeLinkPath(link: string): string {

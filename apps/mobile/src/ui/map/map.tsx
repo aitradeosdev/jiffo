@@ -20,6 +20,8 @@ const PIN_LABEL: Partial<Record<MapPin['kind'], string>> = {
 
 const EDGE = 56;
 const CITY_DELTA = 0.035;
+/** A few streets across, for choosing a spot. */
+const SPOT_DELTA = 0.004;
 /**
  * Whether this build put Google's map engine in the iPhone app (app.config.ts). Preview and store builds carry
  * their own settings; a development build takes them from the bundler, which must then be started with the same
@@ -54,6 +56,9 @@ function NativeMap({
   style,
   ref,
   google,
+  closeUp,
+  onMoveStart,
+  onMoveEnd,
 }: MapProps & { ref?: Ref<MapHandle>; google: boolean }) {
   const scheme = useScheme();
   const colors = MAP_COLORS[scheme];
@@ -66,7 +71,11 @@ function NativeMap({
   const key = pins.map((p) => `${p.kind}:${p.key}`).join('|');
   // Once the person pans the map, leave it where they put it until they ask to recentre.
   const userMoved = useRef(false);
+  // Whether a move has started and not yet stopped, so choosing a spot hears of each move once.
+  const moving = useRef(false);
+  const picking = !!(onMoveStart || onMoveEnd);
   const focus = center ?? DEFAULT_CENTER;
+  const near = closeUp ? SPOT_DELTA : CITY_DELTA / 3;
 
   const fit = (animated: boolean) => {
     const view = map.current;
@@ -79,7 +88,7 @@ function NativeMap({
     } else {
       const at = pins[0] ?? focus;
       view.animateToRegion(
-        { latitude: at.lat, longitude: at.lng, latitudeDelta: CITY_DELTA / 3, longitudeDelta: CITY_DELTA / 3 },
+        { latitude: at.lat, longitude: at.lng, latitudeDelta: near, longitudeDelta: near },
         animated ? 400 : 0,
       );
     }
@@ -89,6 +98,13 @@ function NativeMap({
     recenter: () => {
       userMoved.current = false;
       fit(true);
+    },
+    moveTo: (p) => {
+      userMoved.current = true;
+      map.current?.animateToRegion(
+        { latitude: p.lat, longitude: p.lng, latitudeDelta: SPOT_DELTA, longitudeDelta: SPOT_DELTA },
+        400,
+      );
     },
   }));
   // Refit when the pins move or the sheet changes size.
@@ -106,13 +122,30 @@ function NativeMap({
       initialRegion={{
         latitude: focus.lat,
         longitude: focus.lng,
-        latitudeDelta: CITY_DELTA,
-        longitudeDelta: CITY_DELTA,
+        latitudeDelta: closeUp ? SPOT_DELTA : CITY_DELTA,
+        longitudeDelta: closeUp ? SPOT_DELTA : CITY_DELTA,
       }}
       mapPadding={{ top: insets.top, bottom: insets.bottom, left: 0, right: 0 }}
       onPanDrag={() => {
         userMoved.current = true;
       }}
+      onRegionChange={
+        picking
+          ? () => {
+              if (moving.current) return;
+              moving.current = true;
+              onMoveStart?.();
+            }
+          : undefined
+      }
+      onRegionChangeComplete={
+        picking
+          ? (region) => {
+              moving.current = false;
+              onMoveEnd?.({ lat: region.latitude, lng: region.longitude });
+            }
+          : undefined
+      }
       onMapReady={() => {
         ready.current = true;
         fit(false);
