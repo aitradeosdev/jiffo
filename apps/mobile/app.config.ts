@@ -261,6 +261,10 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         { faceIDPermission: 'Jiffo uses Face ID to confirm money actions instead of typing your PIN.' },
       ],
       'expo-font',
+      // With no settings it changes nothing in the build: the bar's style follows the theme as the app runs
+      // (app/_layout.tsx). Listed so `npx expo install --fix` can finish, as it stops on a package whose plugin
+      // isn't listed.
+      'expo-status-bar',
       ['expo-splash-screen', { image: `./assets/${variant}/icon.png`, imageWidth: 120, backgroundColor: v.background }],
       'expo-notifications',
       'expo-web-browser',
