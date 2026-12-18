@@ -9,6 +9,8 @@ import { Badge, Icon } from '@/ui/parts';
 import { Lines, PinBody, type ErrandActions } from './trip';
 import { approvalLine } from './release';
 import { AnotherCard } from '@/payments/another-card';
+import { paymentOutcome, type PaidChange } from '@/payments/bank-pay';
+import { BankPaymentCard } from '@/payments/bank-payment-card';
 import type { ErrandView } from './types';
 
 /**
@@ -105,6 +107,7 @@ function OfferCard({ errand, actions }: { errand: ErrandView; actions: ErrandAct
   // From the API, under the settings this errand was created with, so it matches what accepting holds.
   const service = errand.pendingOfferServiceFeeKobo ?? null;
   const { act, busy } = actions;
+  const paying = bankPaymentFor(errand, 'accept_offer');
   return (
     <CardShell>
       <CardHead
@@ -134,15 +137,25 @@ function OfferCard({ errand, actions }: { errand: ErrandView; actions: ErrandAct
           style={styles.half}
         />
         <Button
-          label={`Accept ${naira(amount)}`}
+          kind={paying ? 'secondary' : 'primary'}
+          label={paying ? 'Pay another way' : `Accept ${naira(amount)}`}
           onPress={() => act('accept_offer')}
           loading={busy === 'accept_offer'}
           disabled={!!busy}
           style={styles.half}
         />
       </View>
+      {paying}
     </CardShell>
   );
+}
+
+/** How to pay from the bank for a change waiting on it, in its card: it goes ahead once the money is in. */
+function bankPaymentFor(errand: ErrandView, change: PaidChange) {
+  const p = errand.payment;
+  return p && p.purpose === 'errand' && p.for === change ? (
+    <BankPaymentCard payment={p} outcome={paymentOutcome(p)} compact />
+  ) : null;
 }
 
 function ItemCard({ errand, actions, onAsk }: { errand: ErrandView; actions: ErrandActions; onAsk: () => void }) {
@@ -150,6 +163,7 @@ function ItemCard({ errand, actions, onAsk }: { errand: ErrandView; actions: Err
   const amount = errand.itemAmountKobo!;
   const photos = errand.photos?.items ?? [];
   const { act, busy } = actions;
+  const paying = bankPaymentFor(errand, 'lock_item_amount');
   return (
     <CardShell>
       <CardHead
@@ -173,15 +187,26 @@ function ItemCard({ errand, actions, onAsk }: { errand: ErrandView; actions: Err
       </Text>
       <View style={styles.row2}>
         <Button kind="secondary" label="Ask in chat" onPress={onAsk} style={styles.half} />
-        <Button
-          kind="brand"
-          label={`Lock ${naira(amount)}`}
-          icon={<Icon name="lock" size={17} color={c.onBrand} />}
-          onPress={() => act('lock_item_amount')}
-          loading={busy === 'lock_item_amount'}
-          style={styles.half}
-        />
+        {paying ? (
+          <Button
+            kind="secondary"
+            label="Pay another way"
+            onPress={() => act('lock_item_amount')}
+            loading={busy === 'lock_item_amount'}
+            style={styles.half}
+          />
+        ) : (
+          <Button
+            kind="brand"
+            label={`Lock ${naira(amount)}`}
+            icon={<Icon name="lock" size={17} color={c.onBrand} />}
+            onPress={() => act('lock_item_amount')}
+            loading={busy === 'lock_item_amount'}
+            style={styles.half}
+          />
+        )}
       </View>
+      {paying}
     </CardShell>
   );
 }

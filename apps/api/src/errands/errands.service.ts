@@ -185,6 +185,8 @@ const STILL_CARRYING = ['started', 'item_pending', 'items_locked', 'delivered'] 
 
 /** The agent is out on the errand: it can be carried with another (M13). */
 const AGENT_OUT: ReadonlySet<string> = new Set(AGENT_OUT_STATES);
+/** The changes after which an errand waits for an agent as it is, and its customer is asked to raise the fee (M8). */
+const RAISE_PROMPTED: ReadonlySet<string> = new Set(['create', 'payment_received', 'take_back']);
 /** Delivered, or a drop-off photo sent: its drop-off is behind the agent. Not unreachable: they go back. */
 const DELIVERED: ReadonlySet<string> = new Set(['delivered', 'photo_pending']);
 /** Items sent or bought, or delivered: its pickup is behind the agent. */
@@ -856,6 +858,7 @@ export class ErrandsService implements OnModuleInit {
       noMatch: false,
       alongside: null as Alongside | null,
       sharedTrip: false,
+      raisePromptAt: null as Date | null,
     };
     if (!viewerId) return { ...view!, ...empty };
     // An agent deciding whether to accept sees what they would earn at their tier.
@@ -886,6 +889,7 @@ export class ErrandsService implements OnModuleInit {
       settled,
       noMatch,
       pair,
+      raisePromptAt,
     ] = await Promise.all([
       mayHavePhotos
         ? this.db
@@ -950,6 +954,8 @@ export class ErrandsService implements OnModuleInit {
       // Carried with another errand (M13): the agent sees both errands' stops in order; the customer only that
       // their agent carries another on the way.
       (role === 'agent' || role === 'customer') && AGENT_OUT.has(errand.status) ? this.pairOf(errand) : null,
+      // While it waits for an agent, the customer's app asks about raising the fee when the server does (M8).
+      role === 'customer' && errand.status === 'requested' ? this.raisePromptAt(errand) : null,
     ]);
     const items = (photoEvents.find((e) => e.event === 'send_item_amount')?.data.photos as string[] | undefined) ?? [];
     const dropoff = photoEvents.find((e) => e.event === 'send_dropoff_photo')?.data.photo as string | undefined;
@@ -976,7 +982,27 @@ export class ErrandsService implements OnModuleInit {
       prices: errand.prices ?? countryPrices(await this.countries.errandSettings(errand)),
       alongside: role === 'agent' ? pair : null,
       sharedTrip: !!pair,
+      raisePromptAt,
     };
+  }
+
+  /**
+   * When the customer of an errand waiting for an agent is asked whether to raise its fee (M8), as the raise_prompt
+   * timer asks: a while after it went out to agents as it is now (sent, paid for, or taken back from its agent).
+   * Null once it has changed since (a raise, say), or for one sent for later, which the timer never asks about.
+   */
+  private async raisePromptAt(errand: ErrandRow) {
+    const [last] = await this.db
+      .select({ event: errandEvents.event, at: errandEvents.createdAt })
+      .from(errandEvents)
+      .where(eq(errandEvents.errandId, errand.id))
+      .orderBy(desc(errandEvents.id))
+      .limit(1);
+    if (!last || !RAISE_PROMPTED.has(last.event)) return null;
+    if (errand.scheduledFor && errand.scheduledFor > last.at) return null;
+    const { timers } = await this.countries.errandSettings(errand);
+    const minutes = errand.urgent ? timers.raisePricePromptMinutes : timers.boardRaisePromptMinutes;
+    return new Date(last.at.getTime() + minutes * MINUTE_MS);
   }
 
   /**

@@ -13,9 +13,11 @@ import { draftStops, useDraft } from '@/errands/draft';
 import type { ErrandView, Quote } from '@/errands/types';
 import { liveSchedule, staleSchedule, whenLabel } from '@/errands/when';
 import { naira } from '@/money';
-import { CardPicker } from '@/payments/card-picker';
+import type { UssdBank } from '@/payments/bank-pay';
+import { CardPicker, CardsNotLoaded } from '@/payments/card-picker';
 import { cardLabel, type SavedCard } from '@/payments/cards';
 import { cardDeclined, choosePay, paysWith } from '@/payments/errand-pay';
+import { UssdBankPicker } from '@/payments/ussd-bank-picker';
 import { useColors } from '@/theme/theme';
 import { fonts } from '@/theme/tokens';
 import { Button, Text } from '@/ui/kit';
@@ -35,12 +37,16 @@ export default function Review() {
   const { draft, update, reset } = useDraft();
   const wallet = useResource<{ balanceKobo: number }>('/v1/wallet');
   const cards = useResource<{ cards: SavedCard[] }>('/v1/payment-methods');
-  // The card picked (its id), or 'wallet'; until then the default card, else the wallet.
+  // The card picked (its id), 'wallet', 'transfer' or 'ussd'; until then the default card, else the wallet.
   const [picked, setPicked] = useState<string | null>(null);
-  const [picking, setPicking] = useState(false);
+  const [picking, setPicking] = useState<'way' | 'bank' | null>(null);
+  // The bank a USSD payment is dialled from.
+  const [ussdBank, setUssdBank] = useState<UssdBank | null>(null);
   // Cards that can't be loaded leave the wallet: the customer can still pay, and pick again once they load.
   const choice = choosePay(cards.data?.cards ?? (cards.error ? [] : null), picked);
   const byCard = choice?.kind === 'card';
+  // Paid from the bank before it goes out to agents, and given back if none takes it.
+  const byBank = choice?.kind === 'transfer' || choice?.kind === 'ussd';
   const [quote, setQuote] = useState<Quote | null>(null);
   const [error, setError] = useState<string | null>(null);
   // The quote's answer when a stop is outside the areas where Jiffo works: those stops by position (empty when it
@@ -95,9 +101,9 @@ export default function Review() {
   const service = ready ? serviceFee(fee, quote.prices ?? config.settings.fees) : 0;
   const held = fee + service;
   // Unknown until the wallet loads: never tell a funded customer they're short while it does. A card is charged
-  // when an agent accepts, so the wallet doesn't matter then.
+  // when an agent accepts, and a bank payment made now, so the wallet doesn't matter then.
   const balance = wallet.data?.balanceKobo ?? null;
-  const short = balance === null || byCard ? 0 : Math.max(0, held - balance);
+  const short = balance === null || byCard || byBank ? 0 : Math.max(0, held - balance);
   const diff = quote ? fee - quote.suggestedFeeKobo : 0;
   const canLower = !!quote && fee - FEE_STEP_KOBO >= quote.minFeeKobo;
 
@@ -105,6 +111,7 @@ export default function Review() {
     // Checked again on tap: the time may have come too close since the screen last drew.
     if (staleSchedule(draft.scheduledFor)) return tick((n) => n + 1);
     if (!choice) return;
+    if (choice.kind === 'ussd' && !ussdBank) return setPicking('bank');
     setBusy(true);
     setError(null);
     try {
@@ -125,6 +132,16 @@ export default function Review() {
           lng: s.lng,
         })),
       });
+      if (choice.kind === 'transfer' || choice.kind === 'ussd') {
+        // The account number or code to pay it with, asked for now: the errand shows it, and asks again if this
+        // didn't go through.
+        await api
+          .post(
+            `/v1/errands/${errand.id}/pay`,
+            choice.kind === 'ussd' ? { method: 'ussd', bank: ussdBank!.code } : { method: 'transfer' },
+          )
+          .catch(() => undefined);
+      }
       reset();
       router.dismissAll();
       router.replace(`/errand/${errand.id}`);
@@ -145,7 +162,9 @@ export default function Review() {
     </View>
   ) : !choice ? (
     <Button label="Checking your payment methods" loading />
-  ) : byCard ? (
+  ) : choice.kind === 'ussd' && !ussdBank ? (
+    <Button label="Choose your bank" onPress={() => setPicking('bank')} />
+  ) : byCard || byBank ? (
     <Button
       label={`${schedule ? 'Schedule errand' : 'Request agent'} · ${naira(held)}`}
       onPress={request}
@@ -258,7 +277,13 @@ export default function Review() {
               <Line label="Service fee" value={naira(service)} />
               <View style={[styles.tot, { borderTopColor: c.line }]}>
                 <Line
-                  label={byCard ? 'Charged when an agent accepts' : 'Held when an agent accepts'}
+                  label={
+                    byCard
+                      ? 'Charged when an agent accepts'
+                      : byBank
+                        ? 'Paid now, given back if no agent takes it'
+                        : 'Held when an agent accepts'
+                  }
                   value={naira(held)}
                   bold
                 />
@@ -267,59 +292,53 @@ export default function Review() {
 
             <List>
               {choice?.kind === 'card' ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={`Pay with ${cardLabel(choice.card)}. Change`}
-                  onPress={() => setPicking(true)}
-                  style={styles.payline}
-                >
-                  <IconCircle icon="paycard" />
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.paylineTitle}>{cardLabel(choice.card)}</Text>
-                    <Text variant="note" style={{ fontFamily: fonts.medium, color: c.ink3 }}>
-                      Nothing is charged until an agent accepts
-                    </Text>
-                  </View>
-                  <Text variant="note" style={{ fontFamily: fonts.semibold, color: c.brandInk }}>
-                    Change
-                  </Text>
-                </Pressable>
+                <PayLine
+                  icon="paycard"
+                  title={cardLabel(choice.card)}
+                  note="Nothing is charged until an agent accepts"
+                  onPress={() => setPicking('way')}
+                />
+              ) : choice?.kind === 'transfer' ? (
+                <PayLine
+                  icon="bank"
+                  title="Bank transfer"
+                  note="To a one-time account number, shown next"
+                  onPress={() => setPicking('way')}
+                />
+              ) : choice?.kind === 'ussd' ? (
+                <>
+                  <PayLine
+                    icon="phone"
+                    title="USSD"
+                    note="Dial a code from your bank, shown next"
+                    onPress={() => setPicking('way')}
+                  />
+                  <PayLine
+                    icon="bank"
+                    title={ussdBank ? ussdBank.name : 'Choose your bank'}
+                    note={ussdBank ? 'The bank you dial from' : 'The bank you dial from, to get its code'}
+                    tone={ussdBank ? 'ink3' : 'urgent'}
+                    onPress={() => setPicking('bank')}
+                  />
+                </>
               ) : (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={`${balance === null ? 'Wallet' : `Wallet, ${naira(balance)}`}. Change`}
-                  onPress={() => setPicking(true)}
-                  style={styles.payline}
-                >
-                  <IconCircle icon="wallet" />
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.paylineTitle}>
-                      {balance === null ? 'Wallet' : `Wallet · ${naira(balance)}`}
-                    </Text>
-                    <Text
-                      variant="note"
-                      style={{
-                        fontFamily: fonts.medium,
-                        color: balance === null ? c.ink3 : short > 0 ? c.urgent : c.brandInk,
-                      }}
-                    >
-                      {balance === null
-                        ? (wallet.error ?? 'Checking your balance…')
-                        : short > 0
-                          ? `Top up ${naira(short)}, or pay with a card`
-                          : 'Covers this errand'}
-                    </Text>
-                  </View>
-                  <Text variant="note" style={{ fontFamily: fonts.semibold, color: c.brandInk }}>
-                    Change
-                  </Text>
-                </Pressable>
+                <PayLine
+                  icon="wallet"
+                  title={balance === null ? 'Wallet' : `Wallet · ${naira(balance)}`}
+                  note={
+                    balance === null
+                      ? (wallet.error ?? 'Checking your balance…')
+                      : short > 0
+                        ? `Top up ${naira(short)}, or pay with a card`
+                        : 'Covers this errand'
+                  }
+                  tone={balance === null ? 'ink3' : short > 0 ? 'urgent' : 'brand'}
+                  onPress={() => setPicking('way')}
+                />
               )}
             </List>
             {cards.error && !cards.data ? (
-              <Text variant="note" tone="ink3">
-                Your cards couldn&apos;t be loaded. {cards.error}
-              </Text>
+              <CardsNotLoaded error={cards.error} onRetry={() => void cards.reload()} retrying={cards.loading} />
             ) : null}
 
             {stale ? (
@@ -337,17 +356,67 @@ export default function Review() {
         )}
       </Sheet>
       <CardPicker
-        visible={picking}
-        onClose={() => setPicking(false)}
+        visible={picking === 'way'}
+        onClose={() => setPicking(null)}
         cards={cards.data?.cards ?? []}
-        selected={choice ? (choice.kind === 'card' ? choice.card.id : 'wallet') : null}
+        selected={choice ? (choice.kind === 'card' ? choice.card.id : choice.kind) : null}
         onPick={(next) => {
           setPicked(next);
           setError(null);
         }}
+        bank={{
+          transfer: 'Pay now to a one-time account number. Given back if no agent takes it',
+          ussd: 'Pay now by dialling a code from your bank. Given back if no agent takes it',
+        }}
         wallet={{ balanceKobo: balance }}
       />
+      <UssdBankPicker
+        visible={picking === 'bank'}
+        onClose={() => setPicking(null)}
+        selected={ussdBank?.code ?? null}
+        onPick={(bank) => {
+          setUssdBank(bank);
+          setError(null);
+        }}
+      />
     </View>
+  );
+}
+
+/** How the errand is paid, as a line to tap to change it. */
+function PayLine({
+  icon,
+  title,
+  note,
+  tone = 'ink3',
+  onPress,
+}: {
+  icon: string;
+  title: string;
+  note: string;
+  tone?: 'ink3' | 'urgent' | 'brand';
+  onPress: () => void;
+}) {
+  const c = useColors();
+  const color = tone === 'urgent' ? c.urgent : tone === 'brand' ? c.brandInk : c.ink3;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${title}. ${note}. Change`}
+      onPress={onPress}
+      style={styles.payline}
+    >
+      <IconCircle icon={icon} />
+      <View style={{ flex: 1 }}>
+        <Text style={styles.paylineTitle}>{title}</Text>
+        <Text variant="note" style={{ fontFamily: fonts.medium, color }}>
+          {note}
+        </Text>
+      </View>
+      <Text variant="note" style={{ fontFamily: fonts.semibold, color: c.brandInk }}>
+        Change
+      </Text>
+    </Pressable>
   );
 }
 

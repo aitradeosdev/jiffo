@@ -27,6 +27,7 @@ import { Segments } from '@/errands/progress';
 import { customerStage } from '@/errands/stage';
 import { AGENT_STATUS, stepOf, type ErrandView } from '@/errands/types';
 import { useErrand, useHandoffPin } from '@/errands/use-errand';
+import { PayNeededSheet } from '@/payments/pay-needed';
 import { useColors } from '@/theme/theme';
 import { fonts } from '@/theme/tokens';
 import { noWebOutline, Text } from '@/ui/kit';
@@ -254,6 +255,7 @@ export default function Chat() {
           </Text>
         ) : null}
       </KeyboardAvoidingView>
+      {VARIANT === 'customer' ? <PayNeededSheet {...errandState.payNeeded} /> : null}
     </SafeAreaView>
   );
 }

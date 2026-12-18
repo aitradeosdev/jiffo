@@ -44,9 +44,13 @@ export function EndedErrand({ errand }: { errand: ErrandView }) {
             ? expired
               ? 'Anything charged to your card goes back to it. Try again, maybe with a higher fee.'
               : 'Anything charged to your card goes back to it. Your bank may take a few days to show it.'
-            : expired
-              ? 'Nothing was held from your wallet. Try again, maybe with a higher fee.'
-              : 'Anything that was held went back to your wallet.'}
+            : errand.payWith === 'transfer' || errand.payWith === 'ussd'
+              ? expired
+                ? 'Anything you paid goes back to the account you paid from. Try again, maybe with a higher fee.'
+                : 'Anything you paid goes back to the account you paid from. It may take a few days to show.'
+              : expired
+                ? 'Nothing was held from your wallet. Try again, maybe with a higher fee.'
+                : 'Anything that was held went back to your wallet.'}
         </Text>
         <Text tone="ink2" style={{ textAlign: 'center' }} numberOfLines={3}>
           {errand.description}

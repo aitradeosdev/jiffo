@@ -1,4 +1,5 @@
-import { naira } from '@/money';
+import { naira } from '../money';
+import { paymentFor } from '../payments/bank-pay';
 import { stepOf, type ErrandView } from './types';
 import { timeLabel } from './when';
 
@@ -148,6 +149,15 @@ export const COMPLETED_BY_TEXT: Record<NonNullable<ErrandView['completedBy']>, s
 /** What waits on the customer right now, if anything, for the orange card. */
 export function customerNeeds(e: ErrandView): { icon: string; title: string; sub: string } | null {
   const a = e.agent?.firstName ?? 'your agent';
+  // A change waits for money from the bank: how to pay it is with the change, in the chat.
+  const p = e.payment;
+  if (p && p.purpose === 'errand') {
+    return {
+      icon: p.method === 'ussd' ? 'phone' : 'bank',
+      title: `Pay ${naira(p.amountKobo)} for ${paymentFor(p)}`,
+      sub: p.method === 'ussd' ? 'The USSD code is in the chat' : 'The account number is in the chat',
+    };
+  }
   if (e.pendingOfferKobo !== null && e.allowedEvents.includes('accept_offer')) {
     return {
       icon: 'edit',

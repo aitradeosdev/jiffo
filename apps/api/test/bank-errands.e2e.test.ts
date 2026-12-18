@@ -1,7 +1,7 @@
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { errands, journalEntries, ledgerAccounts, payments, postings, refunds } from '../src/db/schema';
+import { errandEvents, errands, journalEntries, ledgerAccounts, payments, postings, refunds } from '../src/db/schema';
 import { LedgerService } from '../src/money/ledger.service';
 import { RealtimeGateway } from '../src/realtime/realtime.gateway';
 import { WalletService } from '../src/money/wallet.service';
@@ -134,6 +134,36 @@ describe('errands paid by bank transfer or USSD', () => {
     });
     return ready;
   }
+
+  it('lets the development auto-pay pay a transfer or USSD code with no screen open, as for top-ups', async () => {
+    const byTransfer = await sent();
+    const transfer = (await pay(byTransfer.customer, byTransfer.errand.id, { method: 'transfer' }).expect(200)).body;
+    const byUssd = await sent({ payWith: 'ussd' });
+    const ussd = (await pay(byUssd.customer, byUssd.errand.id, { bank: '737' }).expect(200)).body;
+    // What auto-pay does once its delay passes.
+    t.payments.payByItself(transfer.payment.reference);
+    t.payments.payByItself(ussd.payment.reference);
+    await expect.poll(async () => (await errandRow(byTransfer.errand.id)).status).toBe('requested');
+    await expect.poll(async () => (await errandRow(byUssd.errand.id)).status).toBe('requested');
+    expect(await paidFor(byUssd.errand.id)).toBe(ussd.payment.amountKobo);
+  });
+
+  it('asks about raising the fee a while after the money is in, not after the errand was sent', async () => {
+    const { customer, errand } = await sent();
+    expect((await look(customer, errand.id)).raisePromptAt).toBeNull();
+    const asked = (await pay(customer, errand.id, { method: 'transfer' }).expect(200)).body;
+    await bankPays(asked.payment.reference);
+    const view = await look(customer, errand.id);
+    expect(view.status).toBe('requested');
+    const [paid] = await t.db
+      .select()
+      .from(errandEvents)
+      .where(and(eq(errandEvents.errandId, errand.id), eq(errandEvents.event, 'payment_received')));
+    const prompt = t.timers.pending.find(
+      (p) => p.job.event === 'raise_prompt' && p.job.errandId === errand.id && p.job.version === view.version,
+    );
+    expect(Date.parse(view.raisePromptAt) - paid!.createdAt.getTime()).toBe(prompt!.delayMs);
+  });
 
   it('goes out to agents only once the transfer is in, and pays the agent from it', async () => {
     const { customer, errand } = await sent();

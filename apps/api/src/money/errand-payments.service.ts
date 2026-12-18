@@ -12,7 +12,7 @@ import { ProvidersService } from '../providers/providers.service';
 import { cardExpired } from './cards.service';
 import { errandPaid } from './errand-money';
 import { LedgerService } from './ledger.service';
-import { PaymentsService } from './payments.service';
+import { ERRAND_PAYMENT_PREFIX, PaymentsService } from './payments.service';
 
 /** How a card charge for an errand went. */
 export type ChargeOutcome =
@@ -214,7 +214,7 @@ export class ErrandPaymentsService {
           userId: errand.customerId,
           countryCode: errand.countryCode,
           provider: card.provider,
-          reference: `je-${randomUUID()}`,
+          reference: `${ERRAND_PAYMENT_PREFIX}${randomUUID()}`,
           email: card.email,
           purpose: input.purpose,
           method: 'card',
@@ -331,7 +331,7 @@ export class ErrandPaymentsService {
           userId: errand.customerId,
           countryCode: errand.countryCode,
           provider: via.name,
-          reference: `je-${randomUUID()}`,
+          reference: `${ERRAND_PAYMENT_PREFIX}${randomUUID()}`,
           email: `${errand.customerId}@${this.config.PAYMENT_EMAIL_DOMAIN}`,
           purpose: input.purpose,
           method: input.method,
