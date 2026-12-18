@@ -271,14 +271,14 @@ export const PROVIDERS: ProviderInfo[] = [
     category: 'maps',
     name: 'Google Maps Platform',
     about:
-      "Places search and the Routes API for driving distances, and Google's map in the panel and the apps, as Google's terms keep its places on its own map.",
+      "Places search, the Geocoding API for the address at a spot chosen on the map, and the Routes API for driving distances, and Google's map in the panel and the apps, as Google's terms keep its places on its own map.",
     fields: [
       {
         key: 'apiKey',
         label: 'Server API key',
         secret: true,
         required: true,
-        hint: 'With the Places API (New) and Routes API enabled, and restricted to the API server.',
+        hint: 'With the Places API (New), Geocoding API and Routes API enabled, and restricted to the API server. Without the Geocoding API, a spot chosen on the map goes by its coordinates.',
       },
       {
         key: 'browserKey',
@@ -295,7 +295,7 @@ export const PROVIDERS: ProviderInfo[] = [
     category: 'maps',
     name: 'Mapbox',
     about:
-      "The Search Box API for place search and the Directions API for driving distances, and Mapbox's map in the panel and the apps, as Mapbox's terms keep its places on its own map.",
+      "The Search Box API for place search, geocoding for the address at a spot chosen on the map, and the Directions API for driving distances, and Mapbox's map in the panel and the apps, as Mapbox's terms keep its places on its own map.",
     fields: [
       {
         key: 'accessToken',

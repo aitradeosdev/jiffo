@@ -11,10 +11,11 @@ import { ApplicationProvider, useApplication } from '@/agent/application';
 import { VARIANT } from '@/config';
 import { Button } from '@/ui/kit';
 import { ObScreen, Question } from '@/ui/onboarding';
-import { modalScreen, stackScreens } from '@/theme/navigation';
+import { mapScreen, modalScreen, stackScreens } from '@/theme/navigation';
 
 const SCREENS = stackScreens(Platform.OS);
 const MODAL = modalScreen(Platform.OS);
+const MAP = mapScreen(Platform.OS);
 
 /** Screens an agent uses while applying: the application itself, and the steps it shares with the app. */
 const APPLYING = ['/apply', '/name', '/payout-account', '/pin', '/preferences'];
@@ -32,6 +33,7 @@ export default function AppLayout() {
     <DraftProvider>
       <Stack screenOptions={SCREENS}>
         <Stack.Screen name="place" options={MODAL} />
+        <Stack.Screen name="spot" options={MAP} />
         <Stack.Screen name="category" options={MODAL} />
         <Stack.Screen name="when" options={MODAL} />
         <Stack.Screen name="topup" options={MODAL} />

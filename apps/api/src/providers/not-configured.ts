@@ -33,6 +33,7 @@ export class NotConfiguredMaps implements MapsAdapter {
   autocomplete = refuse('maps');
   place = refuse('maps');
   locate = refuse('maps');
+  reverse = refuse('maps');
   route = refuse('maps');
   travelTimes = refuse('maps');
 }

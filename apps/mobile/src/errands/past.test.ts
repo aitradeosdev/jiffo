@@ -46,4 +46,18 @@ describe('places from past errands', () => {
       ['pickup', 'Shoprite Lekki', null],
     ]);
   });
+  it('give as many as asked, for the place search', () => {
+    const recent = recentPlaces(
+      [
+        errand('e2', [stop(0, 'pickup', 'Shoprite Lekki, Lagos'), stop(1, 'dropoff', 'Home, Lagos')]),
+        errand('e1', [
+          stop(0, 'pickup', 'Home, Lagos'),
+          stop(1, 'stop', 'Pharmacy, Lagos'),
+          stop(2, 'dropoff', 'Office, Lagos'),
+        ]),
+      ],
+      5,
+    );
+    expect(recent.map((r) => r.place.name)).toEqual(['Home', 'Shoprite Lekki', 'Office']);
+  });
 });

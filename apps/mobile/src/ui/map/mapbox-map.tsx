@@ -42,6 +42,9 @@ const CITY_ZOOM = 13;
 const PIN_ZOOM = 15;
 /** No closer than a few streets: pins at one spot (the agent at the pickup) would otherwise zoom all the way in. */
 const MAX_ZOOM = 17;
+/** A few streets across, for choosing a spot, which may come closer still, to a gate. */
+const SPOT_ZOOM = 17;
+const SPOT_MAX_ZOOM = 19;
 /** Tries at handing Mapbox its token before giving up for this start of the app. */
 const TOKEN_TRIES = 3;
 
@@ -63,6 +66,9 @@ export function MapboxMap({
   interactive = true,
   style,
   ref,
+  closeUp,
+  onMoveStart,
+  onMoveEnd,
 }: MapProps & { token: string; ref?: Ref<MapHandle> }) {
   const scheme = useScheme();
   const colors = MAP_COLORS[scheme];
@@ -70,12 +76,18 @@ export function MapboxMap({
   const [ready, setReady] = useState(tokenSet === token);
   const loaded = useRef(false);
   const userMoved = useRef(false);
+  // Whether a move has started and not yet stopped, so choosing a spot hears of each move once.
+  const moving = useRef(false);
+  const picking = !!(onMoveStart || onMoveEnd);
   const route = showRoute ? routeOf(pins) : [];
   // Refit when pins come or go, not when one moves (the agent, a live position), so the camera stays put.
   const key = pins.map((p) => `${p.kind}:${p.key}`).join('|');
   const focus = center ?? DEFAULT_CENTER;
   // Kept as first given: a new object each render would move the camera back to it.
-  const [start] = useState(() => ({ centerCoordinate: [focus.lng, focus.lat], zoomLevel: CITY_ZOOM }));
+  const [start] = useState(() => ({
+    centerCoordinate: [focus.lng, focus.lat],
+    zoomLevel: closeUp ? SPOT_ZOOM : CITY_ZOOM,
+  }));
 
   useEffect(() => {
     const maps = mapbox();
@@ -116,7 +128,7 @@ export function MapboxMap({
       const at = pins[0] ?? focus;
       view.setCamera({
         centerCoordinate: [at.lng, at.lat],
-        zoomLevel: Math.min(PIN_ZOOM, MAX_ZOOM),
+        zoomLevel: closeUp ? SPOT_ZOOM : Math.min(PIN_ZOOM, MAX_ZOOM),
         padding: { paddingTop: insets.top, paddingBottom: insets.bottom, paddingLeft: 0, paddingRight: 0 },
         animationDuration: duration,
       });
@@ -127,6 +139,15 @@ export function MapboxMap({
     recenter: () => {
       userMoved.current = false;
       fit(true);
+    },
+    moveTo: (p) => {
+      userMoved.current = true;
+      camera.current?.setCamera({
+        centerCoordinate: [p.lng, p.lat],
+        zoomLevel: SPOT_ZOOM,
+        padding: { paddingTop: insets.top, paddingBottom: insets.bottom, paddingLeft: 0, paddingRight: 0 },
+        animationDuration: 400,
+      });
     },
   }));
   // Refit when the pins move or the sheet changes size.
@@ -152,14 +173,26 @@ export function MapboxMap({
       attributionPosition={{ bottom: insets.bottom + 8, right: 8 }}
       onCameraChanged={(state) => {
         if (state.gestures.isGestureActive) userMoved.current = true;
+        if (!picking || moving.current) return;
+        moving.current = true;
+        onMoveStart?.();
       }}
+      onMapIdle={
+        picking
+          ? (state) => {
+              moving.current = false;
+              const [lng, lat] = state.properties.center;
+              if (typeof lat === 'number' && typeof lng === 'number') onMoveEnd?.({ lat, lng });
+            }
+          : undefined
+      }
       onDidFinishLoadingMap={() => {
         loaded.current = true;
         fit(false);
       }}
     >
       {/* Where it starts, once; fitting and recentring then set the camera and its padding themselves. */}
-      <Camera ref={camera} defaultSettings={start} maxZoomLevel={MAX_ZOOM} />
+      <Camera ref={camera} defaultSettings={start} maxZoomLevel={closeUp ? SPOT_MAX_ZOOM : MAX_ZOOM} />
       {showsUser ? <LocationPuck /> : null}
       {route.length > 1 ? (
         <ShapeSource
