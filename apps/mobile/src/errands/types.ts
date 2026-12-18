@@ -37,6 +37,11 @@ export interface ErrandView {
   role: 'customer' | 'agent' | 'prospect';
   allowedEvents: ErrandEvent[];
   createdAt: string;
+  /**
+   * While it waits for an agent: when its customer is asked whether to raise the fee (M8), or null if they won't
+   * be. Only in the customer's single errand view; an older API sends none.
+   */
+  raisePromptAt?: string | null;
   acceptedAt: string | null;
   startedAt: string | null;
   deliveredAt: string | null;

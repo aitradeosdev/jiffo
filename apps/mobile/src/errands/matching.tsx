@@ -71,10 +71,17 @@ export function Matching({
     const tick = setInterval(() => setNow(Date.now()), 30_000);
     return () => clearInterval(tick);
   }, []);
+  // Not while a higher fee waits for its payment: the customer has already asked for one.
   const askToRaise =
     !!onRaise &&
+    !errand.payment &&
     raisePromptDue(
-      { createdAt: errand.createdAt, urgent: errand.urgent, feeRaised: errand.version > 0 },
+      {
+        createdAt: errand.createdAt,
+        urgent: errand.urgent,
+        feeRaised: errand.version > 0,
+        raisePromptAt: errand.raisePromptAt,
+      },
       errand.scheduledFor,
       config?.settings.timers,
       now,
@@ -99,8 +106,20 @@ export function Matching({
             {sub}
           </Text>
         </View>
-        {/* A higher fee paid from the bank: it goes up once the money is in. */}
-        {errand.payment ? <BankPaymentCard payment={errand.payment} outcome={paymentOutcome(errand.payment)} /> : null}
+        {/* A higher fee paid from the bank: it goes up once the money is in. Asked again, it can be paid another way. */}
+        {errand.payment ? (
+          <>
+            <BankPaymentCard payment={errand.payment} outcome={paymentOutcome(errand.payment)} />
+            {onRaise ? (
+              <Button
+                kind="secondary"
+                label="Pay another way"
+                loading={raising}
+                onPress={() => onRaise(errand.feeKobo + RAISE_STEP_KOBO)}
+              />
+            ) : null}
+          </>
+        ) : null}
         {errand.nearbyAgents && !scheduled ? (
           <View style={styles.nearby}>
             <IconCircle icon="users" size={36} />

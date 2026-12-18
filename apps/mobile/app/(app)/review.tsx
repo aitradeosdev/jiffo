@@ -14,7 +14,7 @@ import type { ErrandView, Quote } from '@/errands/types';
 import { liveSchedule, staleSchedule, whenLabel } from '@/errands/when';
 import { naira } from '@/money';
 import type { UssdBank } from '@/payments/bank-pay';
-import { CardPicker } from '@/payments/card-picker';
+import { CardPicker, CardsNotLoaded } from '@/payments/card-picker';
 import { cardLabel, type SavedCard } from '@/payments/cards';
 import { cardDeclined, choosePay, paysWith } from '@/payments/errand-pay';
 import { UssdBankPicker } from '@/payments/ussd-bank-picker';
@@ -338,9 +338,7 @@ export default function Review() {
               )}
             </List>
             {cards.error && !cards.data ? (
-              <Text variant="note" tone="ink3">
-                Your cards couldn&apos;t be loaded. {cards.error}
-              </Text>
+              <CardsNotLoaded error={cards.error} onRetry={() => void cards.reload()} retrying={cards.loading} />
             ) : null}
 
             {stale ? (

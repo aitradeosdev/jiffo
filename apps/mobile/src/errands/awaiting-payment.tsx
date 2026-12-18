@@ -9,7 +9,7 @@ import { naira } from '@/money';
 import { goBack } from '@/nav';
 import { paymentOutcome, type UssdBank } from '@/payments/bank-pay';
 import { BankPaymentCard } from '@/payments/bank-payment-card';
-import { CardPicker } from '@/payments/card-picker';
+import { CardPicker, CardsNotLoaded } from '@/payments/card-picker';
 import { cardLabel, type SavedCard } from '@/payments/cards';
 import { bankStepOf, bankStepText, cardDeclined, payableCards, waitText } from '@/payments/errand-pay';
 import { UssdBankPicker } from '@/payments/ussd-bank-picker';
@@ -175,6 +175,9 @@ export function AwaitingPayment({
                 />
               ) : null}
             </List>
+            {cards.error && !cards.data ? (
+              <CardsNotLoaded error={cards.error} onRetry={() => void cards.reload()} retrying={cards.loading} />
+            ) : null}
             {message ? (
               <Text tone="danger" accessibilityLiveRegion="polite">
                 {message}

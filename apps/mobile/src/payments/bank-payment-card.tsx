@@ -61,7 +61,7 @@ export function BankPaymentCard({
             `Send exactly ${amount} from any bank app to the account above.`,
             `It usually shows here within a minute. ${outcome}`,
             closed
-              ? 'This account number has closed. If you already sent the money, it still counts. If not, get a new one.'
+              ? `This account number has closed. If you already sent the money, it still counts. If not, ${onRenew ? 'get a new one' : 'pay another way'}.`
               : `This account number is for this payment only${until ? `, open until ${until}` : ''}.`,
           ]}
           live={1}

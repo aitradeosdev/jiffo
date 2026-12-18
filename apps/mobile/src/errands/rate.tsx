@@ -52,14 +52,16 @@ export function CustomerRate({
   const [declined, setDeclined] = useState(false);
   /** The tip needs paying, with no card to charge it to: the customer chooses how. */
   const [need, setNeed] = useState<PayNeed | null>(null);
-  /** The tip asked of the customer's bank here, until the errand shows it. */
+  /** The tip asked of the customer's bank here, until the errand comes back showing it. */
   const [asked, setAsked] = useState<BankPayment | null>(null);
   // Its money came in: the agent has the tip.
   useEffect(() => {
     if (errand.tipped) setTipped(true);
   }, [errand.tipped]);
-  // How to pay a tip from the bank, until it is paid: asked here, or before (the errand keeps it).
-  const waiting = tipped ? null : (asked ?? (errand.payment?.purpose === 'tip' ? errand.payment : null));
+  // The errand as the API has it now says what the tip waits for: a newer account number, or none once it closed.
+  useEffect(() => setAsked(null), [errand]);
+  // How to pay a tip from the bank, until it is paid: as the errand shows it (asked here or before), or as just asked.
+  const waiting = tipped ? null : errand.payment?.purpose === 'tip' ? errand.payment : asked;
   const pickCard = async (cardId: string) => {
     try {
       setCurrent(await api.put<ErrandView>(`/v1/errands/${errand.id}/card`, { cardId }));
@@ -233,7 +235,12 @@ export function CustomerRate({
             </Text>
           ) : waiting ? (
             <>
-              <BankPaymentCard payment={waiting} outcome={paymentOutcome(waiting)} />
+              <BankPaymentCard
+                payment={waiting}
+                outcome={paymentOutcome(waiting)}
+                onRenew={waiting.method === 'transfer' ? () => void submit({ method: 'transfer' }) : undefined}
+                renewing={busy}
+              />
               <Button
                 kind="secondary"
                 label="Pay another way"

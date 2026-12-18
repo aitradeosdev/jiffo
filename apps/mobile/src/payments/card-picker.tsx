@@ -2,7 +2,7 @@ import { View } from 'react-native';
 import { router } from 'expo-router';
 import { naira } from '@/money';
 import { useColors } from '@/theme/theme';
-import { Text } from '@/ui/kit';
+import { Button, Text } from '@/ui/kit';
 import { ModalSheet } from '@/ui/modal-sheet';
 import { Icon, List, Row } from '@/ui/parts';
 import { cardLabel, cardNote, type SavedCard } from './cards';
@@ -98,5 +98,25 @@ export function CardPicker({
         />
       </List>
     </ModalSheet>
+  );
+}
+
+/** The customer's saved cards couldn't be loaded: they can still pay from the bank, or load them again. */
+export function CardsNotLoaded({
+  error,
+  onRetry,
+  retrying,
+}: {
+  error: string;
+  onRetry: () => void;
+  retrying: boolean;
+}) {
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+      <Text variant="note" tone="ink3" style={{ flex: 1 }} accessibilityLiveRegion="polite">
+        Your cards couldn&apos;t be loaded. {error}
+      </Text>
+      <Button kind="secondary" small label="Try again" onPress={onRetry} loading={retrying} />
+    </View>
   );
 }

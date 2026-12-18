@@ -67,4 +67,15 @@ describe('the prompt to raise the fee', () => {
     expect(raisePromptDue(errand, '2026-11-21T10:05:00.000Z', timers, at(40))).toBe(false);
     expect(raisePromptDue(errand, null, undefined, at(40))).toBe(false);
   });
+
+  it('comes when the server says it asks, counting from when a bank-paid errand was paid for', () => {
+    // Paid for five minutes after it was sent: its wait starts then, though paying changed it.
+    const paid = { ...errand, feeRaised: true, raisePromptAt: new Date(at(20)).toISOString() };
+    expect(raisePromptDue(paid, null, timers, at(19))).toBe(false);
+    expect(raisePromptDue(paid, null, timers, at(20))).toBe(true);
+    // It doesn't need the settings for that.
+    expect(raisePromptDue(paid, null, undefined, at(20))).toBe(true);
+    // Nor ever once the server says it won't ask: its fee raised since, say.
+    expect(raisePromptDue({ ...errand, raisePromptAt: null }, null, timers, at(40))).toBe(false);
+  });
 });
