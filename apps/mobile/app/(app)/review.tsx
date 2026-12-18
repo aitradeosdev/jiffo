@@ -333,13 +333,13 @@ export default function Review() {
       <CardPicker
         visible={picking === 'way'}
         onClose={() => setPicking(null)}
-        cards={cards.data?.cards ?? []}
+        cards={cards}
         selected={choice ? (choice.kind === 'card' ? choice.card.id : choice.kind) : null}
         onPick={(next) => {
           setPicked(next);
           setError(null);
         }}
-        onCardsChanged={() => void cards.reload()}
+        pickAdded
         bank={{
           transfer: 'Pay now to a one-time account number. Given back if no agent takes it',
           ussd: 'Pay now by dialling a code from your bank. Given back if no agent takes it',

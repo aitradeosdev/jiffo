@@ -40,10 +40,9 @@ export function AnotherCard({
       <CardPicker
         visible={open}
         onClose={() => setOpen(false)}
-        cards={cards.data?.cards ?? []}
+        cards={cards}
         selected={errand.card?.id ?? null}
         onPick={(id) => void pick(id)}
-        onCardsChanged={() => void cards.reload()}
       />
     </View>
   );

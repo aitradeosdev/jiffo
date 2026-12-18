@@ -1,12 +1,11 @@
 import { useState } from 'react';
 import { ActivityIndicator, Alert, Platform, StyleSheet, View } from 'react-native';
 import { errorMessage } from '@/api/client';
-import type { useResource } from '@/api/useResource';
 import { useSession } from '@/auth/session';
 import { useColors } from '@/theme/theme';
 import { Button, Text } from '@/ui/kit';
 import { Icon, List, Row, Section } from '@/ui/parts';
-import { AddCardNotes, AddCardRow, useAddCard } from './add-card';
+import { AddCardNotes, AddCardRow, useAddCard, type CardsResource } from './add-card';
 import { CardsNotLoaded } from './card-picker';
 import { cardLabel, cardNote, type SavedCard } from './cards';
 
@@ -26,11 +25,11 @@ function ask(title: string, message: string, action: string, run: () => void) {
  * Account, Payment methods: the customer's saved cards, which one errands use first, and adding one there and then.
  * Paying from the bank, by transfer or USSD, is chosen when an errand is requested, so it has nothing to set up.
  */
-export function PaymentMethods({ cards }: { cards: ReturnType<typeof useResource<{ cards: SavedCard[] }>> }) {
+export function PaymentMethods({ cards }: { cards: CardsResource }) {
   const c = useColors();
   const { api } = useSession();
   const list = cards.data?.cards ?? [];
-  const adding = useAddCard(() => void cards.reload());
+  const adding = useAddCard(cards);
   // The card whose actions are showing, and the one being changed.
   const [open, setOpen] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -100,7 +99,7 @@ export function PaymentMethods({ cards }: { cards: ReturnType<typeof useResource
             ) : null}
           </View>
         ))}
-        <AddCardRow adding={adding} saved={list.length} disabled={!cards.data || !!busy} />
+        <AddCardRow adding={adding} disabled={!!busy} />
       </List>
       <AddCardNotes adding={adding} />
       {error ? (

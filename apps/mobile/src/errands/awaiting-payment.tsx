@@ -210,13 +210,13 @@ export function AwaitingPayment({
       <CardPicker
         visible={picking === 'way'}
         onClose={() => setPicking(null)}
-        cards={cards.data?.cards ?? []}
+        cards={cards}
         selected={way?.kind === 'card' ? way.card.id : (way?.kind ?? null)}
         onPick={(id) => {
           setPicked(id);
           setProblem(null);
         }}
-        onCardsChanged={() => void cards.reload()}
+        pickAdded
         bank={{ transfer: 'Pay to a one-time account number', ussd: 'Dial a code from your bank' }}
       />
       <UssdBankPicker

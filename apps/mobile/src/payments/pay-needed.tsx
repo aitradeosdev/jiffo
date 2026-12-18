@@ -38,7 +38,7 @@ export function PayNeededSheet({
 }) {
   const cards = useResource<{ cards: SavedCard[] }>(need ? '/v1/payment-methods' : null);
   // A card added here shows in the list, for the customer to pay with.
-  const adding = useAddCard(() => void cards.reload());
+  const adding = useAddCard(cards);
   const { clear } = adding;
   // Choosing the bank to pay from by USSD, in the same sheet.
   const [banks, setBanks] = useState(false);
@@ -102,7 +102,7 @@ export function PayNeededSheet({
               disabled={busy}
               onPress={() => setBanks(true)}
             />
-            <AddCardRow adding={adding} saved={cards.data?.cards.length ?? 0} disabled={busy} />
+            <AddCardRow adding={adding} disabled={busy} />
           </List>
           <AddCardNotes adding={adding} />
           {cards.error && !cards.data ? (

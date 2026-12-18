@@ -116,6 +116,18 @@ export function cardCheckStarter(newKey: () => string) {
   };
 }
 
+/**
+ * The list with a card just saved in it, where the API lists it (the default first, then the newest), so it can be
+ * shown and chosen before the list loads again, or if that fails.
+ */
+export function withCard(cards: SavedCard[], card: SavedCard): SavedCard[] {
+  const others = cards
+    .filter((c) => c.id !== card.id)
+    .map((c) => (card.isDefault && c.isDefault ? { ...c, isDefault: false } : c));
+  if (card.isDefault) return [card, ...others];
+  return [...others.filter((c) => c.isDefault), card, ...others.filter((c) => !c.isDefault)];
+}
+
 /** What adding a card costs, and how many can be kept, as admin set them. */
 export interface CardRules {
   checkKobo: number;

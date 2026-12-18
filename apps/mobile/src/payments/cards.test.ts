@@ -9,6 +9,7 @@ import {
   checkOutcome,
   repeatsCheck,
   settleCheck,
+  withCard,
   type CardCheck,
   type ConfirmResult,
   type SavedCard,
@@ -111,6 +112,27 @@ describe('saved cards', () => {
     await expect(start(answer(check))).resolves.toEqual(check);
 
     expect(sent).toEqual(['key-1', 'key-2', 'key-3', 'key-3', 'key-3', 'key-4', 'key-5']);
+  });
+
+  it('puts a card just saved where the list will have it, before the list loads again', () => {
+    const older: SavedCard = { ...visa, id: 'c0', last4: '1111', isDefault: false };
+    const master: SavedCard = { ...visa, id: 'c2', brand: 'mastercard', last4: '5555', isDefault: false };
+    // As the API lists them: the default first, then the newest.
+    expect(withCard([visa, older], master)).toEqual([visa, master, older]);
+    // The same card saved again: replaced, not listed twice.
+    expect(withCard([visa, master, older], { ...master, expYear: 2032 })).toEqual([
+      visa,
+      { ...master, expYear: 2032 },
+      older,
+    ]);
+    // The first card, or one saved when none is the default, is the default.
+    expect(withCard([], visa)).toEqual([visa]);
+    expect(withCard([older], { ...master, isDefault: true })).toEqual([{ ...master, isDefault: true }, older]);
+    // Only one default, whatever comes back.
+    expect(withCard([visa], { ...master, isDefault: true })).toEqual([
+      { ...master, isDefault: true },
+      { ...visa, isDefault: false },
+    ]);
   });
 
   it('says beside Add a card what the check costs, or that no more cards fit', () => {
