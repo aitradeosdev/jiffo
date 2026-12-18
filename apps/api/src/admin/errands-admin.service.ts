@@ -6,6 +6,7 @@ import {
   allowedEvents,
   commissionBpsFor,
   splitFeeEscrow,
+  WAITING_STATES,
   warningsOf,
   type ErrandState,
 } from '@jiffo/shared';
@@ -46,7 +47,7 @@ export const ERRAND_FILTERS = ['all', 'waiting', 'live', 'disputed', 'completed'
 export type ErrandFilter = (typeof ERRAND_FILTERS)[number];
 
 const STATUSES: Record<Exclude<ErrandFilter, 'all'>, readonly ErrandState[]> = {
-  waiting: ['requested', 'awaiting_payment'],
+  waiting: WAITING_STATES,
   live: AGENT_OUT_STATES,
   disputed: ['disputed'],
   completed: ['completed'],

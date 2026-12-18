@@ -391,14 +391,24 @@ export class PaystackPaymentsAdapter implements PaymentsAdapter {
   }
 
   async verifyPayment(reference: string): Promise<PaymentStatus> {
-    const data = await this.call<{
+    let data: {
       id?: number | string;
       status: string;
       amount: number;
       fees: number | null;
       currency: string;
       authorization?: PaystackAuthorization | null;
-    }>('GET', `/transaction/verify/${encodeURIComponent(reference)}`);
+    };
+    try {
+      data = await this.call('GET', `/transaction/verify/${encodeURIComponent(reference)}`);
+    } catch (error) {
+      // No payment under this reference, such as a charge whose request never reached Paystack. It may answer
+      // 400 rather than 404: told apart from other refusals as a 404 either way.
+      if (error instanceof PaystackError && error.status < 500 && /reference not found/i.test(error.message)) {
+        throw new PaystackError(404, error.message);
+      }
+      throw error;
+    }
     // Abandoned is Paystack's word for a checkout nobody has paid yet, which can still be paid: pending.
     const status =
       data.status === 'success' ? 'success' : ['failed', 'reversed'].includes(data.status) ? 'failed' : 'pending';
@@ -949,6 +959,8 @@ interface FlutterwaveEnvelope<T> {
   status: string;
   message: string;
   data: T;
+  /** A charge the bank wants the customer to confirm: where they do it. */
+  meta?: { authorization?: { mode?: string; redirect?: string } } | null;
 }
 
 /** Flutterwave works in naira; the core in kobo. */
@@ -1043,6 +1055,10 @@ export class FlutterwavePaymentsAdapter implements PaymentsAdapter {
   ) {}
 
   private async call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
+    return (await this.callWithMeta<T>(method, path, body)).data;
+  }
+
+  private async callWithMeta<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<FlutterwaveEnvelope<T>> {
     const { res, json } = await paymentsRequest<FlutterwaveEnvelope<T>>(this.fetchImpl, `${this.baseUrl}${path}`, {
       method,
       headers: { authorization: `Bearer ${this.secretKey}`, 'content-type': 'application/json' },
@@ -1051,7 +1067,7 @@ export class FlutterwavePaymentsAdapter implements PaymentsAdapter {
     if (!res.ok || json?.status !== 'success') {
       throw new FlutterwaveError(res.status, json?.message ?? `Flutterwave answered ${res.status}`);
     }
-    return json.data;
+    return json;
   }
 
   async createTransferDeposit(input: { reference: string; amountKobo: number; email: string; expiresAt: Date }) {
@@ -1133,9 +1149,9 @@ export class FlutterwavePaymentsAdapter implements PaymentsAdapter {
 
   /** Tokenized charges, in naira. A refusal comes back as an error answer or as a failed charge. */
   async chargeCard(input: { reference: string; amountKobo: number; token: string; email: string }) {
-    let data: { status?: string; processor_response?: string | null };
+    let answer: FlutterwaveEnvelope<{ status?: string; processor_response?: string | null } | null>;
     try {
-      data = await this.call('POST', '/v3/tokenized-charges', {
+      answer = await this.callWithMeta('POST', '/v3/tokenized-charges', {
         token: input.token,
         currency: 'NGN',
         country: 'NG',
@@ -1147,11 +1163,15 @@ export class FlutterwavePaymentsAdapter implements PaymentsAdapter {
       if (chargeRefused(error)) return { status: 'failed' as const, actionUrl: null, reason: (error as Error).message };
       throw error;
     }
+    const data = answer.data;
     if (data?.status === 'successful') return { status: 'success' as const, actionUrl: null, reason: null };
     if (data?.status === 'failed') {
       return { status: 'failed' as const, actionUrl: null, reason: data.processor_response || 'failed' };
     }
-    return { status: 'pending' as const, actionUrl: null, reason: null };
+    // The bank wants the customer to confirm it, on the page Flutterwave gives: only a secure one is handed on.
+    const redirect = answer.meta?.authorization?.redirect;
+    const actionUrl = typeof redirect === 'string' && redirect.startsWith('https://') ? redirect : null;
+    return { status: 'pending' as const, actionUrl, reason: null };
   }
 
   /** Flutterwave refunds a payment by its own id for it, which verifyPayment gives. */

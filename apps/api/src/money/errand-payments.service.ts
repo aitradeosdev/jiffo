@@ -113,8 +113,14 @@ export class ErrandPaymentsService {
       if (pending) {
         // On its way, or its answer lost: nothing more until the payments run knows how it went.
         if (!pending.checkoutUrl) return { outcome: { status: 'busy' } };
-        // Waiting for the customer to confirm with their bank: the same one, while they are here for it.
-        if (input.present && pending.cardId === cardId && pending.purpose === input.purpose) {
+        // Waiting for the customer to confirm with their bank: the same one, while they are here for it and it is
+        // for the same thing (a different tip, say, is a new charge).
+        if (
+          input.present &&
+          pending.cardId === cardId &&
+          pending.purpose === input.purpose &&
+          pending.amountKobo === input.amountKobo
+        ) {
           return { outcome: { status: 'action', reference: pending.reference, actionUrl: pending.checkoutUrl } };
         }
         // Otherwise it gives way. Confirmed after all, its money is kept with the errand like any other.

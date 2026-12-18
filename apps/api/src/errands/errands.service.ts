@@ -23,6 +23,7 @@ import {
   atTheEnd,
   backToBackFrom,
   AGENT_OUT_STATES,
+  isWaiting,
 } from '@jiffo/shared';
 import type { z } from 'zod';
 import { APP_CONFIG, AppConfig } from '../config/app-config';
@@ -790,7 +791,7 @@ export class ErrandsService implements OnModuleInit {
       !['requested', 'accepted', 'started'].includes(errand.status) || errand.itemAmountKobo !== null;
     const completed = errand.status === 'completed';
     // Money sits in escrow only between accept and the end of the errand.
-    const mayHoldMoney = errand.status !== 'requested' && !TERMINAL_STATES.has(errand.status);
+    const mayHoldMoney = !isWaiting(errand.status) && !TERMINAL_STATES.has(errand.status);
     const offer = errand.pendingOfferKobo;
     const pickup = view!.stops[0]!;
     // The customer sees the agent's position while the agent is on the way for them (sharedWith).
@@ -1290,12 +1291,17 @@ export class ErrandsService implements OnModuleInit {
     return this.get(errandId, auth);
   }
 
-  /** Another of the customer's cards for an errand paid by card, from now on: after theirs was declined, say. */
+  /**
+   * Another of the customer's cards for an errand paid by card, from now on: after theirs was declined, say. A
+   * completed errand still takes one, for a tip; a cancelled or expired one is never charged again.
+   */
   async useCard(errandId: string, auth: AuthContext, cardId: string) {
     const { errand, role } = await this.load(errandId, auth);
     if (role !== 'customer') throw notFound('errand_not_found', 'Errand not found');
     if (errand.payWith !== 'card') throw conflict('not_paid_by_card', 'This errand is paid from your wallet');
-    if (TERMINAL_STATES.has(errand.status)) throw conflict('errand_ended', 'This errand has ended');
+    if (errand.status === 'cancelled' || errand.status === 'expired') {
+      throw conflict('errand_ended', 'This errand has ended');
+    }
     const card = await this.cards.payable(auth, cardId);
     await this.db.update(errands).set({ cardId: card.id, updatedAt: new Date() }).where(eq(errands.id, errand.id));
     return this.get(errandId, auth);

@@ -508,11 +508,7 @@ export async function fund(t: TestApp, person: Person, amountKobo = 5_000_000) {
 }
 
 /** Saves a card for a customer the real way: the small check on the provider's page, paid and confirmed. */
-export async function savedCard(
-  t: TestApp,
-  person: Person,
-  card: Parameters<TestApp['payments']['payCard']>[1] = {},
-) {
+export async function savedCard(t: TestApp, person: Person, card: Parameters<TestApp['payments']['payCard']>[1] = {}) {
   const started = await request(t.http)
     .post('/v1/payment-methods/cards')
     .set(person.headers)

@@ -330,6 +330,25 @@ describe('Paystack payments', () => {
     expect(await paystack.chargeCard(charge)).toEqual({ status: 'pending', actionUrl: null, reason: null });
   });
 
+  it('tells a reference Paystack has never seen from other refusals, however it answers', async () => {
+    let answer = () =>
+      Response.json(
+        { status: false, message: 'Transaction reference not found', code: 'transaction_not_found' },
+        { status: 400 },
+      );
+    const { impl } = fakeFetch(() => answer());
+    const paystack = new PaystackPaymentsAdapter('sk_test_1', 'https://api.example.test', impl);
+    // A charge whose request never reached Paystack: told apart as a 404, so it can be closed.
+    await expect(paystack.verifyPayment('je-lost')).rejects.toMatchObject({ status: 404 });
+    answer = () => Response.json({ status: false, message: 'Transaction reference not found' }, { status: 404 });
+    await expect(paystack.verifyPayment('je-lost')).rejects.toMatchObject({ status: 404 });
+    // Anything else keeps its own answer.
+    answer = () => Response.json({ status: false, message: 'Invalid key' }, { status: 401 });
+    await expect(paystack.verifyPayment('je-lost')).rejects.toMatchObject({ status: 401 });
+    answer = () => Response.json({ status: false, message: 'Server error' }, { status: 500 });
+    await expect(paystack.verifyPayment('je-lost')).rejects.toMatchObject({ status: 500 });
+  });
+
   it('takes a charge Paystack refuses as declined, and any other answer as not known', async () => {
     let answer = () => Response.json({ status: false, message: 'Invalid authorization code' }, { status: 400 });
     const { impl } = fakeFetch(() => answer());
@@ -1414,6 +1433,32 @@ describe('Flutterwave payments', () => {
     answer = () => refused('Insufficient funds');
     expect(await flw.chargeCard(charge)).toEqual({ status: 'failed', actionUrl: null, reason: 'Insufficient funds' });
     answer = () => ok({ id: 4_975_013, tx_ref: 'je-1', status: 'pending' });
+    expect(await flw.chargeCard(charge)).toEqual({ status: 'pending', actionUrl: null, reason: null });
+    // The bank wants the customer to confirm it, on the page Flutterwave gives.
+    answer = () =>
+      new Response(
+        JSON.stringify({
+          status: 'success',
+          message: 'Charge initiated',
+          data: { id: 4_975_014, tx_ref: 'je-1', status: 'pending' },
+          meta: { authorization: { mode: 'redirect', redirect: 'https://checkout.flutterwave.test/auth/je-1' } },
+        }),
+      );
+    expect(await flw.chargeCard(charge)).toEqual({
+      status: 'pending',
+      actionUrl: 'https://checkout.flutterwave.test/auth/je-1',
+      reason: null,
+    });
+    // Only a secure page is handed on.
+    answer = () =>
+      new Response(
+        JSON.stringify({
+          status: 'success',
+          message: 'Charge initiated',
+          data: { id: 4_975_015, tx_ref: 'je-1', status: 'pending' },
+          meta: { authorization: { mode: 'redirect', redirect: 'http://checkout.flutterwave.test/auth/je-1' } },
+        }),
+      );
     expect(await flw.chargeCard(charge)).toEqual({ status: 'pending', actionUrl: null, reason: null });
     // A fault at Flutterwave, or a reference it already has from an earlier try: it may have been taken.
     for (const [message, status] of [

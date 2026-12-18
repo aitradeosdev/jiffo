@@ -19,7 +19,8 @@ type CardRow = typeof paymentCards.$inferSelect;
 type PaymentRow = typeof payments.$inferSelect;
 
 /** Past the end of its expiry month: it can't be charged, so the customer adds it again. */
-export const cardExpired = (c: Pick<CardRow, 'expMonth' | 'expYear'>) => Date.UTC(c.expYear, c.expMonth, 1) <= Date.now();
+export const cardExpired = (c: Pick<CardRow, 'expMonth' | 'expYear'>) =>
+  Date.UTC(c.expYear, c.expMonth, 1) <= Date.now();
 
 /** What the app is shown of a card: never what charges it. */
 export const cardView = (c: CardRow) => ({
@@ -226,7 +227,8 @@ export class CardsService {
           cardId ? eq(paymentCards.id, cardId) : eq(paymentCards.isDefault, true),
         ),
       );
-    if (!card) throw cardId ? notFound('card_not_found', 'Card not found') : conflict('no_card', 'Add a card to pay with');
+    if (!card)
+      throw cardId ? notFound('card_not_found', 'Card not found') : conflict('no_card', 'Add a card to pay with');
     if (cardExpired(card)) throw conflict('card_expired', 'This card has expired. Add it again, or pay with another.');
     return card;
   }

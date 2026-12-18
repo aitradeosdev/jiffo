@@ -4,6 +4,7 @@ import {
   canRevealPin,
   ERRAND_EVENTS,
   ERRAND_STATES,
+  isWaiting,
   nextState,
   TERMINAL_STATES,
   TransitionError,
@@ -155,6 +156,13 @@ describe('errands paid by card', () => {
     expect(allowedEvents('awaiting_payment', ctx('agent'))).toEqual([]);
     expect(nextState('awaiting_payment', 'admin_cancel', ctx('admin'))).toBe('cancelled');
     expectError(() => nextState('awaiting_payment', 'accept', ctx('agent')), 'invalid_state');
+  });
+
+  it('counts an errand waiting for its payment as waiting, like one looking for an agent', () => {
+    expect(isWaiting('requested')).toBe(true);
+    expect(isWaiting('awaiting_payment')).toBe(true);
+    expect(isWaiting('accepted')).toBe(false);
+    expect(isWaiting('cancelled')).toBe(false);
   });
 
   it('leaves the payment events to the system', () => {

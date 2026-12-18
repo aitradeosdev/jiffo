@@ -23,6 +23,10 @@ export type ErrandState = (typeof ERRAND_STATES)[number];
 
 export const TERMINAL_STATES: ReadonlySet<ErrandState> = new Set(['completed', 'cancelled', 'expired']);
 
+/** Waiting for an agent, with none yet and nothing held: looking for one, or for the customer's card to pay. */
+export const WAITING_STATES = ['requested', 'awaiting_payment'] as const satisfies readonly ErrandState[];
+export const isWaiting = (status: ErrandState) => (WAITING_STATES as readonly ErrandState[]).includes(status);
+
 /** The agent is out doing the errand: their app shares where they are, and the customer can see it. */
 export const AGENT_OUT_STATES = [
   'accepted',

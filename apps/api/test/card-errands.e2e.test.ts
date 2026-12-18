@@ -341,6 +341,35 @@ describe('errands paid with a saved card', () => {
     expect(await trialBalance()).toBe(0);
   });
 
+  it('asks the bank afresh for a different tip, rather than the one it waits on', async () => {
+    const { customer, errand, agent } = await underway();
+    await act(t, agent, errand.id, 'start');
+    await handOver(customer, agent, errand.id);
+    const tip = (amountKobo: number, status: number) =>
+      request(t.http).post(`/v1/errands/${errand.id}/tip`).set(customer.headers).send({ amountKobo }).expect(status);
+
+    t.payments.nextCharge = 'needs_action';
+    const first = (await tip(50_000, 409)).body.error;
+    expect(first.code).toBe('payment_action_required');
+    // The customer backs out of the bank's page and picks a bigger tip: a new charge for it, not the old page.
+    t.payments.nextCharge = 'needs_action';
+    const second = (await tip(100_000, 409)).body.error;
+    expect(second.reference).not.toBe(first.reference);
+    const [old] = await t.db.select().from(payments).where(eq(payments.reference, first.reference));
+    expect(old).toMatchObject({ status: 'failed', failureReason: 'replaced' });
+    // Asked again for the same tip, the page it waits on comes back.
+    expect((await tip(100_000, 409)).body.error.reference).toBe(second.reference);
+
+    const agentBefore = await balanceOf(t, agent);
+    t.payments.authorizeCharge(second.reference);
+    expect((await confirmPayment(customer, errand.id, second.reference).expect(200)).body).toEqual({ status: 'paid' });
+    const agentAfter = await balanceOf(t, agent);
+    expect(agentAfter.availableKobo + agentAfter.heldKobo - agentBefore.availableKobo - agentBefore.heldKobo).toBe(
+      100_000,
+    );
+    expect(await trialBalance()).toBe(0);
+  });
+
   it("pays only with the customer's own card, still saved and in date", async () => {
     const customer = await signIn(t, 'customer');
     const someoneElse = await signIn(t, 'customer');
@@ -406,6 +435,22 @@ describe('errands paid with a saved card', () => {
     expect(await refundsFor(errand.id)).toEqual([]);
   });
 
+  it('closes an errand waiting for payment when support suspends its customer', async () => {
+    const { customer, errand } = await sent();
+    t.payments.nextCharge = 'declined';
+    await act(t, await signIn(t, 'agent'), errand.id, 'accept', {}, 409);
+    expect((await errandRow(errand.id)).status).toBe('awaiting_payment');
+    const ops = await adminAs(t, 'operations');
+    // It has no agent and holds nothing: waiting, like an errand still looking for an agent.
+    await request(t.http)
+      .post(`/v1/admin/people/${customer.userId}/suspend`)
+      .set(ops.headers)
+      .send({ note: 'Chargeback fraud' })
+      .expect(200);
+    expect((await errandRow(errand.id)).status).toBe('cancelled');
+    expect(await trialBalance()).toBe(0);
+  });
+
   it('pays with another card from then on, once the customer picks one', async () => {
     const { customer, errand, agent } = await underway({ categoryKey: 'groceries' });
     await act(t, agent, errand.id, 'start');
@@ -438,8 +483,45 @@ describe('errands paid with a saved card', () => {
     expect(charge).toHaveBeenCalledWith(expect.objectContaining({ token: token!.token, amountKobo: 500_000 }));
 
     await handOver(customer, agent, errand.id);
-    // An errand that has ended takes no new card.
-    expect((await useCard(customer, other.id).expect(409)).body.error.code).toBe('errand_ended');
+    expect(await trialBalance()).toBe(0);
+  });
+
+  it('tips with another card when the errand’s own is gone', async () => {
+    const { customer, errand, agent, card } = await underway();
+    await act(t, agent, errand.id, 'start');
+    await handOver(customer, agent, errand.id);
+    await request(t.http).delete(`/v1/payment-methods/cards/${card.id}`).set(customer.headers).expect(200);
+    const tip = () =>
+      request(t.http).post(`/v1/errands/${errand.id}/tip`).set(customer.headers).send({ amountKobo: 50_000 });
+    expect((await tip().expect(409)).body.error).toMatchObject({ code: 'card_declined', reason: 'card_removed' });
+
+    // Completed, it still takes another card, for the tip.
+    const other = await savedCard(t, customer, { last4: '2222', fingerprint: 'SIG_tip_card' });
+    await request(t.http)
+      .put(`/v1/errands/${errand.id}/card`)
+      .set(customer.headers)
+      .send({ cardId: other.id })
+      .expect(200);
+    const charge = vi.spyOn(t.payments, 'chargeCard');
+    await tip().expect(201);
+    const [{ token }] = (await t.db
+      .select({ token: paymentCards.token })
+      .from(paymentCards)
+      .where(eq(paymentCards.id, other.id))) as [{ token: string }];
+    expect(charge).toHaveBeenCalledWith(expect.objectContaining({ token, amountKobo: 50_000 }));
+
+    // One that was cancelled takes no new card: nothing more is ever charged on it.
+    const cancelled = await createErrand(t, customer, { payWith: 'card', cardId: other.id });
+    await act(t, customer, cancelled.id, 'cancel', { reason: 'Changed my mind' });
+    expect(
+      (
+        await request(t.http)
+          .put(`/v1/errands/${cancelled.id}/card`)
+          .set(customer.headers)
+          .send({ cardId: other.id })
+          .expect(409)
+      ).body.error.code,
+    ).toBe('errand_ended');
     expect(await trialBalance()).toBe(0);
   });
 

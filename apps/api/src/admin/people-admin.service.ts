@@ -5,6 +5,7 @@ import {
   agentTierLabel,
   commissionBpsFor,
   holdsEarnings,
+  isWaiting,
   TERMINAL_STATES,
   type AgentTier,
 } from '@jiffo/shared';
@@ -510,7 +511,7 @@ export class PeopleAdminService {
         .from(errands)
         .where(and(or(eq(errands.customerId, id), eq(errands.agentId, id)), notInArray(errands.status, DONE_STATES)))
         .for('update');
-      const inProgress = live.filter((e) => e.status !== 'requested');
+      const inProgress = live.filter((e) => !isWaiting(e.status));
       if (inProgress.length) {
         throw conflict('has_live_errands', 'Settle their errands in progress first', {
           errandIds: inProgress.map((e) => e.id),
