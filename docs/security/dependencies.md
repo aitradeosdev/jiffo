@@ -15,7 +15,10 @@ How Jiffo keeps track of the code it uses from others (docs/security-plan.md, R1
   variable `DEPENDENCY_REVIEW` with the value `on` (Settings, Secrets and variables, Actions, Variables).
   Until then the job is skipped, and the audit in CI is the gate.
 - **Dependabot.** Opens weekly pull requests for npm packages and for the GitHub Actions the workflows use
-  (`.github/dependabot.yml`). Build and test tools come grouped in one pull request.
+  (`.github/dependabot.yml`). Build and test tools come grouped in one pull request. So do the actions, since
+  CodeQL's init and analyze steps fail unless they're on the same version. Each action is pinned to a commit,
+  with its version in a comment; before merging an update, check that the commit is the one the release's tag
+  points to.
 - **Code and secret scanning.** CodeQL (security-extended queries) and gitleaks run on every push, every pull
   request and once a week (`.github/workflows/security.yml`). GitHub's own secret scanning, with push
   protection, is on for the repository.
