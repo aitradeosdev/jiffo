@@ -2984,7 +2984,6 @@
                   "account": {
                     "type": "string",
                     "enum": [
-                      "customer_wallet",
                       "agent_available"
                     ]
                   },
@@ -3043,9 +3042,9 @@
         ]
       }
     },
-    "/v1/admin/money/deposits": {
+    "/v1/admin/money/payments": {
       "get": {
-        "operationId": "AdminController.moneyDeposits",
+        "operationId": "AdminController.moneyPayments",
         "tags": [
           "Admin"
         ],
@@ -3100,7 +3099,6 @@
               "enum": [
                 "all",
                 "pending",
-                "expired",
                 "failed",
                 "mismatch"
               ]
@@ -8395,7 +8393,10 @@
             "description": "An error"
           }
         },
-        "x-rate-limit": "default"
+        "x-rate-limit": "default",
+        "x-apps": [
+          "agent"
+        ]
       }
     },
     "/v1/wallet/transactions": {
@@ -8438,7 +8439,10 @@
             "description": "An error"
           }
         },
-        "x-rate-limit": "default"
+        "x-rate-limit": "default",
+        "x-apps": [
+          "agent"
+        ]
       }
     },
     "/v1/wallet/withdrawals": {

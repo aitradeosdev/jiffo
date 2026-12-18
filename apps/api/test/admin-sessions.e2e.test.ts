@@ -188,13 +188,13 @@ describe('admin sessions and passkeys', () => {
   });
 
   it('asks for a fresh confirm before money actions: the passkey for those who have one, a code for the rest', async () => {
-    const customer = await signIn(t, 'customer');
+    const agent = await signIn(t, 'agent');
     const finance = await firstSignIn('finance');
     const { passkey } = await addPasskey(finance.headers);
     const adjust = () =>
       request(t.http).post('/v1/admin/money/adjustments').set(finance.headers).send({
-        personId: customer.userId,
-        account: 'customer_wallet',
+        personId: agent.userId,
+        account: 'agent_available',
         direction: 'credit',
         amountKobo: 10_000,
         note: 'Goodwill for a late delivery',

@@ -7,30 +7,30 @@ import { money, nairaToKobo } from '@/lib/format';
 import { adjustBalance, type PersonState } from './actions';
 
 /**
- * A credit (paid by Jiffo) or debit on the person's wallet or agent balance, with a reason. The request id is
- * made once per form, so submitting twice moves the money once.
+ * A credit (paid by Jiffo) or debit on an agent's available balance, with a reason. Customers keep no money with
+ * Jiffo, so there is nothing of theirs to adjust. The request id is made once per form, so submitting twice moves
+ * the money once.
  */
 export function AdjustForm({
   id,
   currency,
-  accounts,
+  balanceKobo,
   errands,
 }: {
   id: string;
   currency: string;
-  accounts: Array<{ value: 'customer_wallet' | 'agent_available'; label: string; balanceKobo: number }>;
+  /** What the agent has available now. */
+  balanceKobo: number;
   errands: Array<{ id: string; description: string }>;
 }) {
   const [state, action] = useActionState<PersonState, FormData>(adjustBalance, {});
   const [requestId] = useState(() => crypto.randomUUID());
-  const [account, setAccount] = useState(accounts[0]!.value);
   const [direction, setDirection] = useState<'credit' | 'debit'>('credit');
   const [amount, setAmount] = useState('');
   const [note, setNote] = useState('');
   const [errandId, setErrandId] = useState('');
   const [confirming, setConfirming] = useState(false);
   const kobo = nairaToKobo(amount);
-  const chosen = accounts.find((a) => a.value === account)!;
   const valid = kobo > 0 && note.trim().length >= 5;
 
   return (
@@ -48,28 +48,7 @@ export function AdjustForm({
     >
       <input type="hidden" name="id" value={id} />
       <input type="hidden" name="requestId" value={requestId} />
-      {accounts.length > 1 ? (
-        <label className="block">
-          <span className="mb-1.5 block text-sm font-semibold">Account</span>
-          <select
-            name="account"
-            value={account}
-            onChange={(e) => setAccount(e.currentTarget.value as typeof account)}
-            className={inputClass}
-          >
-            {accounts.map((a) => (
-              <option key={a.value} value={a.value}>
-                {a.label}
-              </option>
-            ))}
-          </select>
-        </label>
-      ) : (
-        <input type="hidden" name="account" value={account} />
-      )}
-      <p className="text-[13px] text-ink-3">
-        {chosen.label} holds {money(chosen.balanceKobo, currency)}.
-      </p>
+      <p className="text-[13px] text-ink-3">Their agent balance holds {money(balanceKobo, currency)}.</p>
       <div className="flex gap-1.5" role="radiogroup" aria-label="Credit or debit">
         {(['credit', 'debit'] as const).map((d) => (
           <label

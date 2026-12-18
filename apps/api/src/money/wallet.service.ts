@@ -1,8 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, gte, inArray, isNull, lt, lte, sql, type SQLWrapper } from 'drizzle-orm';
 import {
-  ERRAND_STATES,
-  TERMINAL_STATES,
   commissionBpsFor,
   holdsEarnings,
   paidFromBank,
@@ -71,20 +69,8 @@ const feeEscrow = (errandId: string): AccountRef => ({ type: 'fee_escrow', owner
 const itemEscrow = (errandId: string): AccountRef => ({ type: 'item_escrow', ownerId: errandId });
 const REVENUE: AccountRef = { type: 'platform_revenue' };
 
-/** Between accept and the end of an errand, its money sits in escrow. */
-const HOLDING_STATES = ERRAND_STATES.filter(
-  (s) => s !== 'requested' && s !== 'awaiting_payment' && !TERMINAL_STATES.has(s),
-);
-
-/** What each journal kind looks like in the wallet history. */
+/** What each journal kind on an agent's balance looks like in their history. */
 const HISTORY_LABELS: Record<string, string> = {
-  deposit: 'Bank transfer top-up',
-  fixed_deposit: 'Bank transfer to your account number',
-  fee_lock: 'Errand fee held',
-  fee_adjust: 'Errand fee changed',
-  fee_refund: 'Errand fee returned',
-  items_lock: 'Item amount held',
-  items_refund: 'Item amount returned',
   settle: 'Errand completed',
   tip: 'Tip',
   hold_release: 'Earnings now available',
@@ -496,15 +482,9 @@ export class WalletService {
     return user?.until && user.until > new Date() ? user.until.toISOString() : null;
   }
 
+  /** An agent's earnings. */
   async summary(auth: AuthContext) {
     const { currency, timezone } = await this.countries.basics(auth.countryCode);
-    if (auth.app === 'customer') {
-      const [balanceKobo, holding] = await Promise.all([
-        this.ledger.balance(this.db, wallet(auth.userId), auth.countryCode),
-        this.holding(auth),
-      ]);
-      return { currency, balanceKobo, heldKobo: holding.reduce((sum, h) => sum + h.heldKobo, 0), holding };
-    }
     // Read only: earnings whose hold has ended count as available here, and are moved in the ledger by
     // the recurring job or when the agent withdraws.
     const [availableKobo, heldKobo, holds, week] = await Promise.all([
@@ -638,47 +618,9 @@ export class WalletService {
     });
   }
 
-  /** The customer's errands that have money held in escrow now, with how much. */
-  private async holding(auth: AuthContext) {
-    const running = await this.db
-      .select({ id: errands.id, description: errands.description })
-      .from(errands)
-      .where(
-        and(
-          eq(errands.customerId, auth.userId),
-          eq(errands.countryCode, auth.countryCode),
-          inArray(errands.status, HOLDING_STATES),
-        ),
-      );
-    if (running.length === 0) return [];
-    const accounts = await this.db
-      .select({ key: ledgerAccounts.key, balance: ledgerAccounts.balance })
-      .from(ledgerAccounts)
-      .where(
-        inArray(
-          ledgerAccounts.key,
-          running.flatMap((e) => [
-            accountKey(feeEscrow(e.id), auth.countryCode),
-            accountKey(itemEscrow(e.id), auth.countryCode),
-          ]),
-        ),
-      );
-    const balance = new Map(accounts.map((a) => [a.key, a.balance]));
-    return running
-      .map((e) => ({
-        errandId: e.id,
-        description: e.description,
-        heldKobo:
-          (balance.get(accountKey(feeEscrow(e.id), auth.countryCode)) ?? 0) +
-          (balance.get(accountKey(itemEscrow(e.id), auth.countryCode)) ?? 0),
-      }))
-      .filter((h) => h.heldKobo > 0);
-  }
-
-  /** The person's money movements, newest first. Amounts are positive for money in, negative for money out. */
+  /** An agent's money movements, newest first. Amounts are positive for money in, negative for money out. */
   async history(auth: AuthContext, before: number | undefined, limit: number) {
-    const types: LedgerAccountType[] =
-      auth.app === 'customer' ? ['customer_wallet'] : ['agent_available', 'agent_held'];
+    const types: LedgerAccountType[] = ['agent_available', 'agent_held'];
     const keys = types.map((type) => accountKey({ type, ownerId: auth.userId }, auth.countryCode));
     const rows = await this.db
       .select({

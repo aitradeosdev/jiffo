@@ -25,7 +25,8 @@ interface Row {
   online: boolean;
   errands: number;
   rating: number | null;
-  balanceKobo: number;
+  /** An agent's available and held earnings. Customers keep no money with Jiffo: null for them. */
+  balanceKobo: number | null;
   tier?: string;
 }
 
@@ -71,7 +72,7 @@ export default async function PeoplePage({
                   {agents ? <th className={thClass}>Tier</th> : null}
                   <th className={`${thClass} text-right`}>{agents ? 'Completed' : 'Errands'}</th>
                   <th className={`${thClass} text-right`}>Rating</th>
-                  <th className={`${thClass} text-right`}>{agents ? 'Balance' : 'Wallet'}</th>
+                  {agents ? <th className={`${thClass} text-right`}>Balance</th> : null}
                   <th className={thClass}>Joined</th>
                 </tr>
               </thead>
@@ -99,9 +100,11 @@ export default async function PeoplePage({
                     ) : null}
                     <td className={`${tdClass} num text-right`}>{p.errands}</td>
                     <td className={`${tdClass} num text-right`}>{p.rating ? `${p.rating} ★` : '—'}</td>
-                    <td className={`${tdClass} num text-right font-semibold`}>
-                      {money(p.balanceKobo, country.currency)}
-                    </td>
+                    {agents ? (
+                      <td className={`${tdClass} num text-right font-semibold`}>
+                        {money(p.balanceKobo ?? 0, country.currency)}
+                      </td>
+                    ) : null}
                     <td className={`${tdClass} num whitespace-nowrap text-ink-3`}>
                       {dateTime(p.createdAt, country.timezone)}
                     </td>

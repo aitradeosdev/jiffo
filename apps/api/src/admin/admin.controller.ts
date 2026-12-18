@@ -21,7 +21,7 @@ import { ADMIN_ERRAND_EVENTS } from '../errands/errands.service';
 import { ERRAND_FILTERS, ErrandsAdminService } from './errands-admin.service';
 import { StaffAlertsAdminService } from './staff-alerts-admin.service';
 import { PEOPLE_ROLES, PeopleAdminService } from './people-admin.service';
-import { MAX_ADJUSTMENT_KOBO, MoneyAdminService } from './money-admin.service';
+import { ADJUSTABLE_ACCOUNTS, MAX_ADJUSTMENT_KOBO, MoneyAdminService } from './money-admin.service';
 import { SettingsAdminService } from './settings-admin.service';
 import { ServiceAreasAdminService } from './service-areas-admin.service';
 import { BoundaryInput } from '../countries/service-areas';
@@ -81,13 +81,13 @@ const MoneyListQuery = z.object({
   before: z.string().max(80).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(30),
 });
-const DepositsQuery = MoneyListQuery.extend({
-  filter: z.enum(['all', 'pending', 'expired', 'failed', 'mismatch']).default('all'),
+const PaymentsQuery = MoneyListQuery.extend({
+  filter: z.enum(['all', 'pending', 'failed', 'mismatch']).default('all'),
 });
 const PayoutsQuery = MoneyListQuery.extend({ filter: z.enum(['all', 'pending', 'failed']).default('all') });
 const AdjustBody = z.object({
   personId: z.string().uuid(),
-  account: z.enum(['customer_wallet', 'agent_available']),
+  account: z.enum(ADJUSTABLE_ACCOUNTS),
   direction: z.enum(['credit', 'debit']),
   amountKobo: z.number().int().min(1).max(MAX_ADJUSTMENT_KOBO),
   note: z.string().trim().min(5, 'Say why, in a few words').max(1000),
@@ -546,10 +546,10 @@ export class AdminController {
     return this.money.summary(query.country, query.days);
   }
 
-  @Get('money/deposits')
+  @Get('money/payments')
   @Needs('read')
-  moneyDeposits(@Query(new ZodBody(DepositsQuery)) query: z.infer<typeof DepositsQuery>) {
-    return this.money.deposits(query);
+  moneyPayments(@Query(new ZodBody(PaymentsQuery)) query: z.infer<typeof PaymentsQuery>) {
+    return this.money.payments(query);
   }
 
   @Get('money/payouts')

@@ -70,7 +70,7 @@ export class InsufficientFunds extends ApiError {
     readonly accountType: LedgerAccountType,
     readonly details: { balanceKobo: number; neededKobo: number },
   ) {
-    super(409, 'insufficient_funds', 'Not enough money in the wallet. Top up and try again.', details);
+    super(409, 'insufficient_funds', "There isn't enough money in your balance for that.", details);
   }
 
   /** How much more the account needed. */

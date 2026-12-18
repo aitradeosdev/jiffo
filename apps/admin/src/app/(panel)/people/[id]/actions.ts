@@ -37,7 +37,8 @@ export async function adjustBalance(_: PersonState, form: FormData): Promise<Per
       method: 'POST',
       body: {
         personId: id,
-        account: String(form.get('account') ?? ''),
+        // Only agents keep money with Jiffo.
+        account: 'agent_available',
         direction: String(form.get('direction') ?? ''),
         amountKobo,
         note: String(form.get('note') ?? ''),

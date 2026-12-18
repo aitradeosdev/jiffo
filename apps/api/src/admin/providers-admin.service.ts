@@ -411,7 +411,7 @@ export class ProvidersAdminService {
 
   /**
    * Deletes a provider's saved settings and keys. Not while it is switched on, nor while something it
-   * started (a top-up, a payout, an identity check) still needs it.
+   * started (a payment, a refund, a payout, an identity check) still needs it.
    */
   async remove(admin: AdminContext, category: ProviderCategory, provider: string) {
     const info = this.info(category, provider);

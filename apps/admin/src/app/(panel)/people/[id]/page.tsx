@@ -17,6 +17,7 @@ import { Badge, Card, Notice, Stat } from '@/components/ui';
 import { api, ApiError, getCountry, getMe } from '@/lib/api';
 import { ACCOUNT, JOURNAL, nameOf, STATUS } from '@/lib/errands';
 import { ago, dateTime, money } from '@/lib/format';
+import { PAYMENT_PURPOSE, PAYMENT_STATUS, paidHow, paymentReason, type Payment } from '@/lib/payments';
 import { OUTCOME, statusOf, type Check } from '@/lib/applications';
 import { AdjustForm } from './adjust';
 import { AccessForm, DecisionForm, TierForm, type TierTerms } from './forms';
@@ -95,7 +96,8 @@ interface Detail {
     } | null;
     application: Application | null;
   } | null;
-  customer: { walletKobo: number; rating: number | null; stats: Stats };
+  /** Customers keep no money with Jiffo: they pay by card or from their bank, and these are their latest payments. */
+  customer: { rating: number | null; stats: Stats; payments: Payment[] };
   ratings: Array<{ raterRole: string; stars: number; comment: string | null; errandId: string; createdAt: string }>;
   errands: Array<{
     id: string;
@@ -287,9 +289,56 @@ export default async function PersonPage({
               {stats(d.customer.stats)}
               <div className="my-4 border-t border-line" />
               <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-                <Stat label="Wallet" value={naira(d.customer.walletKobo)} />
                 <Stat label="Rating from agents" value={d.customer.rating ? `${d.customer.rating} ★` : '—'} />
               </div>
+            </Card>
+          ) : null}
+
+          {d.apps.includes('customer') ? (
+            <Card
+              title="Recent payments"
+              padded={false}
+              action={
+                <Link
+                  href={`/money/payments?q=${encodeURIComponent(p.phone)}`}
+                  className="text-sm font-semibold underline"
+                >
+                  See all
+                </Link>
+              }
+            >
+              {d.customer.payments.length === 0 ? (
+                <p className="px-5 py-4 text-sm text-ink-3">No payments yet.</p>
+              ) : (
+                <ul className="divide-y divide-line">
+                  {d.customer.payments.map((pay) => (
+                    <li key={pay.id} className="flex items-center justify-between gap-3 px-5 py-2.5 text-sm">
+                      <div className="min-w-0">
+                        <p className="font-semibold">
+                          {pay.errandId ? (
+                            <Link href={`/errands/${pay.errandId}`} className="hover:underline">
+                              {PAYMENT_PURPOSE[pay.purpose]}
+                            </Link>
+                          ) : (
+                            PAYMENT_PURPOSE[pay.purpose]
+                          )}
+                          <span className="font-normal text-ink-3"> · {paidHow(pay)}</span>
+                        </p>
+                        <p className="text-[13px] text-ink-3">
+                          {time(pay.createdAt)}
+                          {pay.failureReason ? ` · ${paymentReason(pay.failureReason)}` : ''}
+                          {pay.refundedKobo > 0 ? ` · ${naira(pay.refundedKobo)} given back` : ''}
+                          {pay.senderMismatch ? ` · sent from ${pay.senderName ?? 'someone else'}` : ''}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-3">
+                        <Badge tone={PAYMENT_STATUS[pay.status].tone}>{PAYMENT_STATUS[pay.status].label}</Badge>
+                        <span className="num font-semibold">{naira(pay.paidKobo ?? pay.amountKobo)}</span>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </Card>
           ) : null}
 
@@ -318,36 +367,38 @@ export default async function PersonPage({
             )}
           </Card>
 
-          <Card title="Recent money" padded={false}>
-            {d.money.length === 0 ? (
-              <p className="px-5 py-4 text-sm text-ink-3">No money has moved.</p>
-            ) : (
-              <ul className="divide-y divide-line">
-                {d.money.map((m) => (
-                  <li key={m.id} className="flex items-center justify-between gap-3 px-5 py-2.5 text-sm">
-                    <div>
-                      <p className="font-semibold">{HISTORY[m.kind] ?? m.kind}</p>
-                      <p className="text-[13px] text-ink-3">
-                        {ACCOUNT[m.account] ?? m.account} · {time(m.createdAt)}
-                        {m.errandId ? (
-                          <>
-                            {' · '}
-                            <Link href={`/errands/${m.errandId}`} className="underline">
-                              errand
-                            </Link>
-                          </>
-                        ) : null}
-                      </p>
-                    </div>
-                    <span className={`num font-semibold ${m.amountKobo >= 0 ? 'text-brand-ink' : ''}`}>
-                      {m.amountKobo >= 0 ? '+' : '−'}
-                      {naira(Math.abs(m.amountKobo))}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </Card>
+          {d.agent || d.money.length ? (
+            <Card title="Recent money" padded={false}>
+              {d.money.length === 0 ? (
+                <p className="px-5 py-4 text-sm text-ink-3">No money has moved.</p>
+              ) : (
+                <ul className="divide-y divide-line">
+                  {d.money.map((m) => (
+                    <li key={m.id} className="flex items-center justify-between gap-3 px-5 py-2.5 text-sm">
+                      <div>
+                        <p className="font-semibold">{HISTORY[m.kind] ?? m.kind}</p>
+                        <p className="text-[13px] text-ink-3">
+                          {ACCOUNT[m.account] ?? m.account} · {time(m.createdAt)}
+                          {m.errandId ? (
+                            <>
+                              {' · '}
+                              <Link href={`/errands/${m.errandId}`} className="underline">
+                                errand
+                              </Link>
+                            </>
+                          ) : null}
+                        </p>
+                      </div>
+                      <span className={`num font-semibold ${m.amountKobo >= 0 ? 'text-brand-ink' : ''}`}>
+                        {m.amountKobo >= 0 ? '+' : '−'}
+                        {naira(Math.abs(m.amountKobo))}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Card>
+          ) : null}
 
           {d.ratings.length ? (
             <Card title="Ratings received">
@@ -457,32 +508,13 @@ export default async function PersonPage({
             )}
           </Card>
 
-          {me.permissions.includes('money') ? (
+          {d.agent && me.permissions.includes('money') ? (
             <Card title="Adjust balance">
               <AdjustForm
                 key={d.money[0]?.id ?? 'none'}
                 id={p.id}
                 currency={country.currency}
-                accounts={[
-                  ...(d.apps.includes('customer')
-                    ? [
-                        {
-                          value: 'customer_wallet' as const,
-                          label: 'Customer wallet',
-                          balanceKobo: d.customer.walletKobo,
-                        },
-                      ]
-                    : []),
-                  ...(d.agent
-                    ? [
-                        {
-                          value: 'agent_available' as const,
-                          label: 'Agent balance',
-                          balanceKobo: d.agent.availableKobo,
-                        },
-                      ]
-                    : []),
-                ]}
+                balanceKobo={d.agent.availableKobo}
                 errands={d.errands.map((e) => ({ id: e.id, description: e.description }))}
               />
             </Card>

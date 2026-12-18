@@ -13,7 +13,8 @@ interface Run {
   ledgerCashKobo: number;
   inTransitKobo: number;
   differenceKobo: number;
-  pendingDeposits: number;
+  /** Payments not yet known to be paid or not when the check ran. */
+  pendingPayments: number;
   stuckPayouts: number;
   pausesInstant: boolean;
   clearedAt: string | null;
@@ -156,9 +157,9 @@ export default async function ChecksPage({ searchParams }: { searchParams: Promi
                       )}
                     </td>
                     <td className={`${tdClass} text-[13px] text-ink-3`}>
-                      {r.pendingDeposits || r.stuckPayouts
+                      {r.pendingPayments || r.stuckPayouts
                         ? [
-                            r.pendingDeposits ? `${r.pendingDeposits} top-ups waiting` : null,
+                            r.pendingPayments ? `${r.pendingPayments} payments waiting` : null,
                             r.stuckPayouts ? `${r.stuckPayouts} withdrawals stuck` : null,
                           ]
                             .filter(Boolean)

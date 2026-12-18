@@ -1,7 +1,7 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { and, count, desc, eq, inArray, isNotNull, lt, sum, sql } from 'drizzle-orm';
 import { DB, type Db } from '../db/database.module';
-import { countries, deposits, payouts, reconciliationRuns, refunds } from '../db/schema';
+import { countries, payments, payouts, reconciliationRuns, refunds } from '../db/schema';
 import { PAYMENTS, type PaymentsAdapter } from '../adapters/payments';
 import { LedgerService } from './ledger.service';
 import { ProvidersService } from '../providers/providers.service';
@@ -31,8 +31,8 @@ export class ReconciliationService {
   ) {}
 
   /**
-   * What every payments provider still holding Jiffo's money reports, added up: the one in use, and any
-   * that top-ups, payments or payouts went through before admin switched. The ledger's cash is one number for all.
+   * What every payments provider still holding Jiffo's money reports, added up: the one in use, and any that
+   * payments, payouts or the old top-ups went through before admin switched. The ledger's cash is one number for all.
    */
   private async balances(countryCode: string, currency: string) {
     const used = await this.db.execute<{ provider: string }>(sql`
@@ -81,16 +81,11 @@ export class ReconciliationService {
         this.balances(country.code, country.currency),
         this.ledger.balance(this.db, { type: 'provider_cash' }, country.code),
         this.inTransit(country.code),
+        // Payments not yet known to be paid or not: money that may have reached the provider before its word did.
         this.db
           .select({ n: count() })
-          .from(deposits)
-          .where(
-            and(
-              eq(deposits.countryCode, country.code),
-              eq(deposits.status, 'pending'),
-              lt(deposits.expiresAt, new Date()),
-            ),
-          ),
+          .from(payments)
+          .where(and(eq(payments.countryCode, country.code), eq(payments.status, 'pending'))),
         this.db
           .select({ n: count() })
           .from(payouts)
@@ -126,7 +121,7 @@ export class ReconciliationService {
           ledgerCashKobo,
           inTransitKobo,
           differenceKobo,
-          pendingDeposits: Number(pending?.n ?? 0),
+          pendingPayments: Number(pending?.n ?? 0),
           stuckPayouts: Number(stuck?.n ?? 0),
           baselineKobo,
           pausesInstant,

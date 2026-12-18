@@ -6,7 +6,7 @@ import type { AdminContext } from '../src/admin/admin.types';
 import { StaffOversightService } from '../src/admin/staff-oversight.service';
 import { CountriesService } from '../src/countries/countries.service';
 import { alerts } from '../src/db/schema';
-import { adminAs, createTestApp, savedCard, signIn, type TestApp } from './helpers';
+import { adminAs, createTestApp, signIn, type TestApp } from './helpers';
 
 type Admin = Awaited<ReturnType<typeof adminAs>>;
 interface StaffAlert {
@@ -65,7 +65,7 @@ describe('alerts about staff', () => {
       requestId: randomUUID(),
       note: 'Goodwill for a late delivery',
       personId,
-      account: 'customer_wallet',
+      account: 'agent_available',
       direction: 'credit',
       amountKobo: 10_000,
     });
@@ -110,15 +110,14 @@ describe('alerts about staff', () => {
 
   it('raises one for an adjustment to an app account linked to a staff member', async () => {
     security(allDay);
-    const customer = await signIn(t, 'customer');
-    await savedCard(t, customer);
+    const agent = await signIn(t, 'agent');
     // Someone on the team uses Jiffo with this phone.
-    const teammate = await adminAs(t, 'support', { phone: customer.phone });
-    await adjust(finance, customer.userId);
+    const teammate = await adminAs(t, 'support', { phone: agent.phone });
+    await adjust(finance, agent.userId);
     const raised = (await staffAlerts()).filter((a) => a.kind === 'staff_account_adjustment');
     expect(raised.some((a) => a.message.includes(teammate.name))).toBe(true);
-    // An ordinary customer's adjustment raises none.
-    const other = await signIn(t, 'customer');
+    // An ordinary agent's adjustment raises none.
+    const other = await signIn(t, 'agent');
     const before = (await staffAlerts()).filter((a) => a.kind === 'staff_account_adjustment').length;
     await adjust(finance, other.userId);
     expect((await staffAlerts()).filter((a) => a.kind === 'staff_account_adjustment').length).toBe(before);
@@ -127,8 +126,8 @@ describe('alerts about staff', () => {
   it('raises one for money actions out of hours, one a day for each staff member, counting them', async () => {
     security(outOfHoursNow());
     const asker = await adminAs(t, 'finance');
-    const a = await signIn(t, 'customer');
-    const b = await signIn(t, 'customer');
+    const a = await signIn(t, 'agent');
+    const b = await signIn(t, 'agent');
     await adjust(asker, a.userId);
     await adjust(asker, b.userId);
     const [raised] = await about(asker, 'out_of_hours_money');
@@ -139,7 +138,7 @@ describe('alerts about staff', () => {
   it('raises none for money actions in working hours', async () => {
     security(allDay);
     const asker = await adminAs(t, 'finance');
-    await adjust(asker, (await signIn(t, 'customer')).userId);
+    await adjust(asker, (await signIn(t, 'agent')).userId);
     expect(await about(asker, 'out_of_hours_money')).toEqual([]);
   });
 
@@ -192,8 +191,8 @@ describe('alerts about staff', () => {
       .send({
         requestId: randomUUID(),
         note: 'Goodwill for a late delivery',
-        personId: (await signIn(t, 'customer')).userId,
-        account: 'customer_wallet',
+        personId: (await signIn(t, 'agent')).userId,
+        account: 'agent_available',
         direction: 'credit',
         amountKobo: 10_000,
       });

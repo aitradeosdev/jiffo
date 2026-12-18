@@ -92,19 +92,18 @@ export class OverviewService {
             where a.type = 'platform_revenue' and a.country_code = ${countryCode} and p.created_at >= ${today}) as revenue,
           (select coalesce(sum(p.amount), 0) from postings p join ledger_accounts a on a.id = p.account_id
             where a.type = 'provider_fees' and a.country_code = ${countryCode} and p.created_at >= ${today}) as costs,
-          (select count(*) from deposits
-            where country_code = ${countryCode} and status = 'succeeded' and completed_at >= ${today}) as top_up_count,
-          (select coalesce(sum(paid_kobo), 0) from deposits
-            where country_code = ${countryCode} and status = 'succeeded' and completed_at >= ${today}) as top_ups,
-          (select coalesce(sum(fees_kobo), 0) from deposits
-            where country_code = ${countryCode} and status = 'succeeded' and completed_at >= ${today}) as absorbed_fees,
+          (select count(*) from payments where country_code = ${countryCode} and status = 'succeeded'
+            and purpose <> 'card_check' and completed_at >= ${today}) as payment_count,
+          (select coalesce(sum(paid_kobo), 0) from payments where country_code = ${countryCode} and status = 'succeeded'
+            and purpose <> 'card_check' and completed_at >= ${today}) as payments,
+          (select coalesce(sum(fees_kobo), 0) from payments where country_code = ${countryCode} and status = 'succeeded'
+            and purpose <> 'card_check' and completed_at >= ${today}) as payment_fees,
           (select count(*) from payouts
             where country_code = ${countryCode} and status = 'succeeded' and completed_at >= ${today}) as payout_count,
           (select coalesce(sum(amount_kobo), 0) from payouts
             where country_code = ${countryCode} and status = 'succeeded' and completed_at >= ${today}) as payouts`),
       one(sql`
         select
-          coalesce(sum(balance) filter (where type = 'customer_wallet'), 0) as wallets,
           coalesce(sum(balance) filter (where type in ('agent_available', 'agent_held')), 0) as agents,
           coalesce(sum(balance) filter (where type in ('fee_escrow', 'item_escrow')), 0) as escrow
         from ledger_accounts where country_code = ${countryCode}`),
@@ -112,7 +111,7 @@ export class OverviewService {
         select
           (select count(*) from payouts where country_code = ${countryCode} and status = 'failed'
             and created_at >= now() - interval '7 days') as failed_payouts,
-          (select count(*) from deposits where country_code = ${countryCode} and sender_mismatch
+          (select count(*) from payments where country_code = ${countryCode} and sender_mismatch
             and created_at >= now() - interval '7 days') as sender_mismatch,
           (select count(*) from agent_applications where country_code = ${countryCode}
             and status = 'review') as applications`),
@@ -160,20 +159,20 @@ export class OverviewService {
       today: {
         errandFeesKobo: num(money.fees),
         revenueKobo: num(money.revenue),
-        /** Everything payment providers charged today: top-up and transfer fees, own account numbers issued. */
+        /** Everything payment providers charged today: on payments, card checks and transfers out. */
         providerCostsKobo: num(money.costs),
         /** Revenue less those costs: what Jiffo actually made today. */
         netRevenueKobo: num(money.revenue) - num(money.costs),
-        topUps: num(money.top_up_count),
-        topUpsKobo: num(money.top_ups),
-        /** What the payment provider charged on top-ups, which Jiffo pays instead of the customer. */
-        absorbedFeesKobo: num(money.absorbed_fees),
+        /** What customers paid for errands and tips today, by card or from their bank. */
+        payments: num(money.payment_count),
+        paymentsKobo: num(money.payments),
+        /** What the payment provider charged on those, which Jiffo pays instead of the customer. */
+        paymentFeesKobo: num(money.payment_fees),
         payouts: num(money.payout_count),
         payoutsKobo: num(money.payouts),
       },
       /** Money Jiffo holds for people right now. */
       balances: {
-        customerWalletsKobo: num(balances.wallets),
         agentBalancesKobo: num(balances.agents),
         escrowKobo: num(balances.escrow),
       },
@@ -199,7 +198,7 @@ export class OverviewService {
         ? {
             at: run.createdAt,
             differenceKobo: run.differenceKobo,
-            pendingDeposits: run.pendingDeposits,
+            pendingPayments: run.pendingPayments,
             stuckPayouts: run.stuckPayouts,
           }
         : null,

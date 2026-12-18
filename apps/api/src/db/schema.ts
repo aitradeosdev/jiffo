@@ -1493,7 +1493,8 @@ export const reconciliationRuns = pgTable('reconciliation_runs', {
   /** Money on its way out that the provider has already taken from its balance. */
   inTransitKobo: kobo('in_transit_kobo').notNull(),
   differenceKobo: kobo('difference_kobo').notNull(),
-  pendingDeposits: integer('pending_deposits').notNull(),
+  /** Payments not yet known to be paid or not when the check ran: money that may be on its way in. */
+  pendingPayments: integer('pending_payments').notNull().default(0),
   stuckPayouts: integer('stuck_payouts').notNull(),
   /**
    * The difference finance last accepted (at the latest cleared check), so a gap that was explained once

@@ -25,13 +25,13 @@ interface Overview {
     revenueKobo: number;
     providerCostsKobo: number;
     netRevenueKobo: number;
-    topUps: number;
-    topUpsKobo: number;
-    absorbedFeesKobo: number;
+    payments: number;
+    paymentsKobo: number;
+    paymentFeesKobo: number;
     payouts: number;
     payoutsKobo: number;
   };
-  balances: { customerWalletsKobo: number; agentBalancesKobo: number; escrowKobo: number };
+  balances: { agentBalancesKobo: number; escrowKobo: number };
   attention: {
     disputes: number;
     failedPayouts7d: number;
@@ -41,7 +41,7 @@ interface Overview {
     instantPaused: boolean;
   };
   week: Array<{ day: string; completed: number; revenueKobo: number; costsKobo: number; netRevenueKobo: number }>;
-  reconciliation: { at: string; differenceKobo: number; pendingDeposits: number; stuckPayouts: number } | null;
+  reconciliation: { at: string; differenceKobo: number; pendingPayments: number; stuckPayouts: number } | null;
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${count(n)} ${n === 1 ? one : many}`;
@@ -86,7 +86,7 @@ export default async function OverviewPage() {
     attention.push(`${plural(o.attention.failedPayouts7d, 'withdrawal')} failed in the last 7 days`);
   if (o.attention.senderMismatch7d)
     attention.push(
-      `${plural(o.attention.senderMismatch7d, 'top-up')} from a sender with a different name in the last 7 days`,
+      `${plural(o.attention.senderMismatch7d, 'bank payment')} from a sender with a different name in the last 7 days`,
     );
   if (o.reconciliation && o.reconciliation.differenceKobo !== 0)
     attention.push(`The last money check found a difference of ${naira(o.reconciliation.differenceKobo)}`);
@@ -150,9 +150,9 @@ export default async function OverviewPage() {
             />
             <Stat label="Errand fees paid" value={naira(o.today.errandFeesKobo)} hint="On errands completed today" />
             <Stat
-              label="Top-ups"
-              value={naira(o.today.topUpsKobo)}
-              hint={`${plural(o.today.topUps, 'top-up')} · Jiffo paid ${naira(o.today.absorbedFeesKobo)} in fees`}
+              label="Payments received"
+              value={naira(o.today.paymentsKobo)}
+              hint={`${plural(o.today.payments, 'payment')} · Jiffo paid ${naira(o.today.paymentFeesKobo)} in fees`}
             />
             <Stat
               label="Withdrawals paid"
@@ -186,8 +186,7 @@ export default async function OverviewPage() {
 
         <div className="grid gap-6 lg:grid-cols-2">
           <Card title="Money Jiffo holds for people">
-            <div className="grid grid-cols-2 gap-5 sm:grid-cols-3">
-              <Stat label="Customer wallets" value={naira(o.balances.customerWalletsKobo)} />
+            <div className="grid grid-cols-2 gap-5">
               <Stat label="Agent balances" value={naira(o.balances.agentBalancesKobo)} />
               <Stat label="Held on errands" value={naira(o.balances.escrowKobo)} />
             </div>
@@ -201,7 +200,11 @@ export default async function OverviewPage() {
                   tone={o.reconciliation.differenceKobo !== 0 ? 'danger' : undefined}
                   hint={`Checked ${ago(o.reconciliation.at, country.timezone)}`}
                 />
-                <Stat label="Top-ups pending" value={count(o.reconciliation.pendingDeposits)} />
+                <Stat
+                  label="Payments pending"
+                  value={count(o.reconciliation.pendingPayments)}
+                  hint="Not yet known to be paid or not"
+                />
                 <Stat label="Withdrawals stuck" value={count(o.reconciliation.stuckPayouts)} />
               </div>
             ) : (

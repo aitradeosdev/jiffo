@@ -8,7 +8,16 @@ import { hashPassword, verifyPassword } from '../src/admin/passwords';
 import { base32Encode, matchTotp, totpCode, totpStep } from '../src/admin/totp';
 import { adminAudit, admins, adminSessions, adminSignInAttempts, type AdminRole } from '../src/db/schema';
 import { SoftPasskey } from './soft-passkey';
-import { createErrand, createTestApp, savedCard, randomIp, signIn, type TestApp, staffPhone } from './helpers';
+import {
+  createErrand,
+  createTestApp,
+  deliverWebhook,
+  savedCard,
+  randomIp,
+  signIn,
+  type TestApp,
+  staffPhone,
+} from './helpers';
 
 const PANEL = 'test-panel-secret-0123456789abcdef0123';
 const PASSWORD = 'a long enough password';
@@ -502,10 +511,31 @@ describe('admin', () => {
     const customer = await signIn(t, 'customer');
     await savedCard(t, customer);
     await createErrand(t, customer);
+    // Paid by transfer, from an account in someone else's name: a payment today, and one to look at.
+    const payer = await signIn(t, 'customer');
+    await request(t.http)
+      .patch('/v1/me')
+      .set(payer.headers)
+      .send({ firstName: 'Kemi', lastName: 'Bakare' })
+      .expect(200);
+    const errand = await createErrand(t, payer, { payWith: 'transfer' });
+    const asked = await request(t.http)
+      .post(`/v1/errands/${errand.id}/pay`)
+      .set(payer.headers)
+      .send({ method: 'transfer' })
+      .expect(200);
+    await deliverWebhook(t, t.payments.pay(asked.body.payment.reference, { senderName: 'OKAFOR CHIDI' })).expect(200);
     const after = await request(t.http).get('/v1/admin/overview?country=ng').set(owner.headers).expect(200);
-    expect(after.body.errands.waiting).toBe(before.body.errands.waiting + 1);
-    expect(after.body.errands.requestedToday).toBe(before.body.errands.requestedToday + 1);
+    expect(after.body.errands.waiting).toBe(before.body.errands.waiting + 2);
+    expect(after.body.errands.requestedToday).toBe(before.body.errands.requestedToday + 2);
     expect(after.body.week).toHaveLength(7);
+    expect(after.body.today.payments).toBe(before.body.today.payments + 1);
+    expect(after.body.today.paymentsKobo).toBe(before.body.today.paymentsKobo + 275_000);
+    expect(after.body.today.paymentFeesKobo).toBeGreaterThan(before.body.today.paymentFeesKobo);
+    expect(after.body.attention.senderMismatch7d).toBe(before.body.attention.senderMismatch7d + 1);
+    // Customers keep no money with Jiffo, and top up nothing.
+    expect(after.body.balances).not.toHaveProperty('customerWalletsKobo');
+    expect(after.body.today).not.toHaveProperty('topUps');
     await request(t.http).get('/v1/admin/overview?country=XX').set(owner.headers).expect(404);
   });
 });
