@@ -1,4 +1,4 @@
-import { haversineMeters } from '@jiffo/shared';
+import { haversineMeters, spotId } from '@jiffo/shared';
 import type { PlacePick } from '../errands/types';
 
 export interface Spot {
@@ -64,7 +64,7 @@ export function placeFromParams(params: Params): PlacePick | null {
   const at = spotFromParams(params);
   if (!at || !params.name || !params.address) return null;
   return {
-    placeId: params.id || `pin:${at.lat},${at.lng}`,
+    placeId: params.id || spotId(at),
     name: params.name,
     address: params.address,
     lat: at.lat,

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import * as Crypto from 'expo-crypto';
 import { useSession } from '@/auth/session';
 import { errorMessage } from '@/api/client';
@@ -13,14 +13,15 @@ export interface Suggestion {
 
 /**
  * Address search, as the place screens use it: suggestions for what is typed, a moment after typing stops, and the
- * place for the one picked. A search session token groups the typing and the pick for billing. With the phone's
- * location, places near it come first, as the provider leans the search toward it.
+ * place for the one picked. A search session token groups the typing and the pick for billing; the pick ends that
+ * session at the provider, so searching again (back from the map, say) starts a new one. With the phone's location,
+ * places near it come first, as the provider leans the search toward it.
  */
 export function usePlaceSearch(near?: Coords | null) {
   const { api } = useSession();
   // To about 100 m: near enough to lean the search, and a step across the room doesn't search again.
   const around = near ? `&lat=${near.lat.toFixed(3)}&lng=${near.lng.toFixed(3)}` : '';
-  const session = useMemo(() => Crypto.randomUUID(), []);
+  const session = useRef(Crypto.randomUUID());
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<Suggestion[]>([]);
   const [busy, setBusy] = useState(false);
@@ -39,7 +40,7 @@ export function usePlaceSearch(near?: Coords | null) {
       setBusy(true);
       try {
         const found = await api.get<Suggestion[]>(
-          `/v1/places/autocomplete?q=${encodeURIComponent(q)}&session=${session}${around}`,
+          `/v1/places/autocomplete?q=${encodeURIComponent(q)}&session=${session.current}${around}`,
         );
         if (latest.current === q) {
           setResults(found);
@@ -53,10 +54,16 @@ export function usePlaceSearch(near?: Coords | null) {
       }
     }, 300);
     return () => clearTimeout(timer);
-  }, [query, api, session, around]);
+  }, [query, api, around]);
 
-  /** The place for a suggestion picked. */
-  const place = (s: Suggestion) => api.get<PlacePick>(`/v1/places/${encodeURIComponent(s.placeId)}?session=${session}`);
+  /** The place for a suggestion picked, which ends the search session whether or not it is found. */
+  const place = async (s: Suggestion) => {
+    try {
+      return await api.get<PlacePick>(`/v1/places/${encodeURIComponent(s.placeId)}?session=${session.current}`);
+    } finally {
+      session.current = Crypto.randomUUID();
+    }
+  };
 
   return { query, setQuery, results, busy, error, setError, place };
 }

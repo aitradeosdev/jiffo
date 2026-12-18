@@ -1,3 +1,4 @@
+import { roundedSpot, spotAddress, spotId, UNNAMED_SPOT } from '@jiffo/shared';
 import { RateLimit } from '../common/rate-limit';
 import { Controller, Get, Inject, Logger, Param, Query, UseGuards } from '@nestjs/common';
 import { z } from 'zod';
@@ -27,9 +28,6 @@ const Degrees = (limit: number) =>
     .pipe(z.number().min(-limit).max(limit));
 const SpotQuery = z.object({ lat: Degrees(90), lng: Degrees(180) });
 
-/** What a spot with no address the provider could give is called. */
-const UNNAMED_SPOT = 'Spot on the map';
-
 /** Address search for the apps. Signed-in only, so the provider key can't be used by anyone else. */
 @Controller('places')
 @RateLimit('paid')
@@ -56,7 +54,7 @@ export class PlacesController {
    */
   @Get('reverse')
   async reverse(@CurrentAuth() auth: AuthContext, @Query(new ZodBody(SpotQuery)) q: z.infer<typeof SpotQuery>) {
-    const spot = { lat: Number(q.lat.toFixed(6)), lng: Number(q.lng.toFixed(6)) };
+    const spot = roundedSpot(q);
     const [found, [at]] = await Promise.all([
       this.maps.reverse(spot).catch((error: unknown) => {
         const why = error instanceof Error ? error.message : String(error);
@@ -68,9 +66,9 @@ export class PlacesController {
     const name = found?.name.trim().slice(0, STOP_LABEL_MAX).trim();
     const address = found?.address.trim().slice(0, STOP_ADDRESS_MAX).trim() ?? '';
     return {
-      placeId: `pin:${spot.lat},${spot.lng}`,
+      placeId: spotId(spot),
       name: name || UNNAMED_SPOT,
-      address: address.length >= STOP_ADDRESS_MIN ? address : `${spot.lat.toFixed(5)}, ${spot.lng.toFixed(5)}`,
+      address: address.length >= STOP_ADDRESS_MIN ? address : spotAddress(spot),
       lat: spot.lat,
       lng: spot.lng,
       stateCode: at?.stateCode ?? null,
