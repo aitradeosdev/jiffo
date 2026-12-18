@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FLICK, restOf, settleAt, sheetStops, stopFor } from './sheet-stops';
+import { FLICK, dragMovesSheet, frame, restOf, settleAt, sheetStops, stopFor } from './sheet-stops';
 
 // A typical phone: 700 points above the tabs, 600 of them below the floating pills.
 const AREA = 700;
@@ -90,5 +90,34 @@ describe('keeping the place a person chose as the content changes', () => {
   it('keeps the place chosen before while there is only one stop', () => {
     expect(restOf(150, [150], 'middle')).toBe('middle');
     expect(restOf(150, [150], 'high')).toBe('high');
+  });
+});
+
+describe('whether a drag moves the sheet or scrolls its list', () => {
+  it('moves the sheet when it is not fully open', () => {
+    expect(dragMovesSheet({ open: false, onHandle: false, listY: 0, dy: -10 })).toBe(true);
+    expect(dragMovesSheet({ open: false, onHandle: false, listY: 0, dy: 10 })).toBe(true);
+  });
+
+  it('scrolls the list of a fully open sheet, unless the list is at its start and the drag is downward', () => {
+    expect(dragMovesSheet({ open: true, onHandle: false, listY: 0, dy: -10 })).toBe(false);
+    expect(dragMovesSheet({ open: true, onHandle: false, listY: 120, dy: 10 })).toBe(false);
+    expect(dragMovesSheet({ open: true, onHandle: false, listY: 0, dy: 10 })).toBe(true);
+  });
+
+  it('always moves the sheet from its handle, however far the list is scrolled', () => {
+    expect(dragMovesSheet({ open: true, onHandle: true, listY: 120, dy: 10 })).toBe(true);
+    expect(dragMovesSheet({ open: true, onHandle: true, listY: 120, dy: -10 })).toBe(true);
+  });
+});
+
+describe('the sheet on the bottom edge', () => {
+  it('is as tall as its highest stop, and lowered by what is hidden', () => {
+    expect(frame(600, 388)).toEqual({ height: 600, offset: 212 });
+    expect(frame(600, 600)).toEqual({ height: 600, offset: 0 });
+  });
+
+  it('never lifts off the bottom while its content shrinks under it', () => {
+    expect(frame(380, 520)).toEqual({ height: 520, offset: 0 });
   });
 });

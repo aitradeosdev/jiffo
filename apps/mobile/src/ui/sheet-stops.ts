@@ -87,3 +87,25 @@ export function restOf(stop: number, stops: readonly number[], before: Rest): Re
   if (stop === lowest(stops)) return 'low';
   return 'middle';
 }
+
+/**
+ * Whether a drag moves the sheet, or else scrolls its list. Below the top the list doesn't scroll. Fully open,
+ * the list scrolls, unless the drag started on the handle, or the list is at its start and the drag is downward
+ * (`dy` is the finger's move so far, positive downward).
+ */
+export function dragMovesSheet(drag: { open: boolean; onHandle: boolean; listY: number; dy: number }): boolean {
+  'worklet';
+  if (!drag.open || drag.onHandle) return true;
+  return drag.listY <= 0 && drag.dy > 0;
+}
+
+/**
+ * The sheet's height and how far it is lowered, so `shown` points of it show above the bottom edge. It is as
+ * tall as its highest stop, or taller while it is still higher than that, as when its content has just shrunk
+ * and it is on its way down: never shorter, which would lift it off the bottom and show the map beneath.
+ */
+export function frame(highestStop: number, shown: number): { height: number; offset: number } {
+  'worklet';
+  const height = Math.max(highestStop, shown);
+  return { height, offset: height - shown };
+}

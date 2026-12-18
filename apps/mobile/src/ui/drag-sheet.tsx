@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { StyleSheet, View, type AccessibilityActionEvent } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
+import { Platform, StyleSheet, View, type AccessibilityActionEvent } from 'react-native';
 import { GestureDetector, useNativeGesture, usePanGesture, useTapGesture } from 'react-native-gesture-handler';
 import Animated, {
   SnappySpringConfig,
@@ -16,7 +16,17 @@ import Animated, {
 import { scheduleOnRN } from 'react-native-worklets';
 import { useColors } from '../theme/theme';
 import { useShadows } from './floating';
-import { highest, lowest, restOf, settleAt, sheetStops, stopFor, type Rest } from './sheet-stops';
+import {
+  dragMovesSheet,
+  frame,
+  highest,
+  lowest,
+  restOf,
+  settleAt,
+  sheetStops,
+  stopFor,
+  type Rest,
+} from './sheet-stops';
 
 /** The row at the top holding the grab handle; the content starts below it. */
 const HANDLE_ROW = 30;
@@ -27,6 +37,9 @@ const OPEN: Record<Rest, string> = {
   middle: 'Half open',
   high: 'Fully open',
 };
+
+/** The web build, where a press is a click in the page rather than a touch the drag can cancel. */
+const WEB = Platform.OS === 'web';
 
 /** While a finger is on the sheet: nothing yet, moving the sheet, or scrolling its list. */
 const IDLE = 0;
@@ -76,6 +89,25 @@ export function DragSheet({
   const list = useAnimatedRef<Animated.ScrollView>();
   // Where the sheet is going, so a change in its content only moves it when the stop itself changed.
   const target = useRef<number | null>(null);
+  // On phones the gesture library cancels a press in the list once a drag takes over. The web build's
+  // presses are clicks it can't cancel, and the list moves with the pointer, so the click that ends a drag
+  // lands on what was under it: clicks are dropped from the drag's start until just after it ends.
+  const body = useRef<ComponentRef<typeof View>>(null);
+  const holding = useRef(false);
+  const holdPresses = useCallback(() => {
+    holding.current = true;
+  }, []);
+  useEffect(() => {
+    const node = body.current as unknown as HTMLElement | null;
+    if (!WEB || !node) return;
+    const drop = (e: Event) => {
+      if (!holding.current) return;
+      e.stopPropagation();
+      e.preventDefault();
+    };
+    node.addEventListener('click', drop, true);
+    return () => node.removeEventListener('click', drop, true);
+  }, []);
 
   const arrived = useCallback(
     (to: number) => {
@@ -92,6 +124,7 @@ export function DragSheet({
       arrived(to);
       setRest((before) => restOf(to, at, before));
       if (to < highest(at)) list.current?.scrollTo({ y: 0, animated: true });
+      if (holding.current) setTimeout(() => (holding.current = false), 100);
     },
     [arrived, list],
   );
@@ -133,10 +166,16 @@ export function DragSheet({
     activeOffsetY: [-6, 6],
     failOffsetX: [-24, 24],
     onActivate: (e) => {
-      const open = shown.value >= highest(stopsNow.value) - 1;
-      // Fully open, the list scrolls, unless it is at its start and the drag is downward.
-      mode.value = open && (listY.value > 0 || e.translationY < 0) ? SCROLLING : MOVING;
+      const moves = dragMovesSheet({
+        open: shown.value >= highest(stopsNow.value) - 1,
+        // Where the finger went down, in the sheet.
+        onHandle: e.y - e.translationY < HANDLE_ROW,
+        listY: listY.value,
+        dy: e.translationY,
+      });
+      mode.value = moves ? MOVING : SCROLLING;
       from.value = shown.value;
+      if (moves && WEB) scheduleOnRN(holdPresses);
     },
     onUpdate: (e) => {
       if (mode.value !== MOVING) return;
@@ -170,10 +209,10 @@ export function DragSheet({
     },
   });
 
-  const placed = useAnimatedStyle(() => ({
-    height: height.value,
-    transform: [{ translateY: height.value - shown.value }],
-  }));
+  const placed = useAnimatedStyle(() => {
+    const f = frame(height.value, shown.value);
+    return { height: f.height, transform: [{ translateY: f.offset }] };
+  });
 
   return (
     <GestureDetector gesture={drag}>
@@ -198,13 +237,15 @@ export function DragSheet({
             scrollEventThrottle={16}
             scrollEnabled={stops.length > 0 && restingAt >= top}
             onContentSizeChange={(_, h) => setContent(h)}
-            contentContainerStyle={styles.body}
+            contentContainerStyle={styles.content}
             showsVerticalScrollIndicator={false}
             keyboardShouldPersistTaps="handled"
             bounces={false}
             overScrollMode="never"
           >
-            {children}
+            <View ref={body} style={styles.body}>
+              {children}
+            </View>
           </Animated.ScrollView>
         </GestureDetector>
       </Animated.View>
@@ -224,5 +265,6 @@ const styles = StyleSheet.create({
   },
   grab: { height: HANDLE_ROW, paddingTop: 10, alignItems: 'center' },
   handle: { width: 36, height: 4, borderRadius: 2 },
-  body: { gap: 16, paddingHorizontal: 16, paddingBottom: 18 },
+  content: { paddingHorizontal: 16, paddingBottom: 18 },
+  body: { gap: 16 },
 });
