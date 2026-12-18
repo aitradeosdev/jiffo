@@ -42,10 +42,29 @@ export const offerEndsAt = (offer: Pick<Offer, 'secondsLeft'>, receivedAt: numbe
 /** Whole seconds still to go, rounded up, never below 0. */
 export const secondsToGo = (endsAt: number, now: number) => Math.max(0, Math.ceil((endsAt - now) / 1000));
 
+/**
+ * A customer as an offer shows them to agents, built from their own account and numbers the way the API builds
+ * it: for the customer's "See how agents see you".
+ */
+export const asOffered = (
+  user: { firstName: string | null; lastName: string | null },
+  stats: { ratingAvg: number | null; errandsCompleted: number },
+): Offer['customer'] => ({
+  firstName: user.firstName,
+  lastInitial: user.lastName?.trim().charAt(0).toUpperCase() || null,
+  rating: stats.ratingAvg,
+  completedErrands: stats.errandsCompleted,
+});
+
+/** "Ada O.": a customer's first name and last initial, as agents see them; null before they give a name. */
+export const customerName = (c: Pick<Offer['customer'], 'firstName' | 'lastInitial'>) =>
+  !c.firstName ? null : c.lastInitial ? `${c.firstName} ${c.lastInitial}.` : c.firstName;
+
 /** "Ada O. · 4.8 ★ · 12 errands": who the customer is, without their full name. */
 export function customerLine(c: Offer['customer']) {
-  if (!c.firstName) return 'A new customer';
-  const parts = [c.lastInitial ? `${c.firstName} ${c.lastInitial}.` : c.firstName];
+  const name = customerName(c);
+  if (!name) return 'A new customer';
+  const parts = [name];
   if (c.rating !== null) parts.push(`${c.rating.toFixed(1)} ★`);
   if (c.completedErrands > 0) parts.push(`${c.completedErrands} ${c.completedErrands === 1 ? 'errand' : 'errands'}`);
   return parts.join(' · ');

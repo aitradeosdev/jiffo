@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  asOffered,
   barShare,
   customerLine,
+  customerName,
   isOfferPush,
   isPushForOffer,
   offerEndsAt,
@@ -58,6 +60,19 @@ describe('an offer', () => {
     expect(customerLine({ firstName: null, lastInitial: null, rating: null, completedErrands: 0 })).toBe(
       'A new customer',
     );
+  });
+
+  it('shows customers, from their own account, what an offer tells agents about them', () => {
+    // Built as the API builds an offer's customer: the first name, the last name's initial, and the same numbers.
+    const seen = asOffered({ firstName: 'Ada', lastName: ' obi ' }, { ratingAvg: 4.8, errandsCompleted: 12 });
+    expect(seen).toEqual(offer.customer);
+    expect(customerName(seen)).toBe('Ada O.');
+    expect(customerLine(seen)).toBe('Ada O. · 4.8 ★ · 12 errands');
+    const fresh = { ratingAvg: null, errandsCompleted: 0 };
+    expect(customerName(asOffered({ firstName: 'Ada', lastName: null }, fresh))).toBe('Ada');
+    expect(customerName(asOffered({ firstName: 'Ada', lastName: '  ' }, fresh))).toBe('Ada');
+    expect(customerName(asOffered({ firstName: null, lastName: 'Obi' }, fresh))).toBeNull();
+    expect(customerLine(asOffered({ firstName: 'Ada', lastName: 'Obi' }, fresh))).toBe('Ada O.');
   });
 
   it('lists what the errand involves', () => {

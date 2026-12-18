@@ -21,11 +21,12 @@ export function AnotherCard({
   const cards = useResource<{ cards: SavedCard[] }>('/v1/payment-methods');
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [now, setNow] = useState<SavedCard | null>(null);
+  // The card paid with from now on, named once the cards have loaded: one just added here may not be yet.
+  const [nowId, setNowId] = useState<string | null>(null);
+  const now = cards.data?.cards.find((c) => c.id === nowId) ?? null;
   const pick = async (cardId: string) => {
     setBusy(true);
-    const card = cards.data?.cards.find((c) => c.id === cardId) ?? null;
-    if (await onPick(cardId)) setNow(card);
+    if (await onPick(cardId)) setNowId(cardId);
     setBusy(false);
   };
   return (
@@ -39,7 +40,7 @@ export function AnotherCard({
       <CardPicker
         visible={open}
         onClose={() => setOpen(false)}
-        cards={cards.data?.cards ?? []}
+        cards={cards}
         selected={errand.card?.id ?? null}
         onPick={(id) => void pick(id)}
       />

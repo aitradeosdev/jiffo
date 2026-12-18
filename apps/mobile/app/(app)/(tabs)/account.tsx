@@ -16,7 +16,9 @@ import { Avatar, Icon } from '@/ui/parts';
 import { TabPage } from '@/ui/tab-page';
 import { pausedNote, standingFigures, type Standing } from '@/agent/standing';
 import { useEmergency } from '@/safety/use-emergency';
-import { cardLabel, type SavedCard } from '@/payments/cards';
+import { AgentsSeeYou } from '@/account/agents-see-you';
+import type { SavedCard } from '@/payments/cards';
+import { PaymentMethods } from '@/payments/payment-methods';
 
 interface Stats {
   ratingAvg: number | null;
@@ -25,7 +27,10 @@ interface Stats {
   disputes: number;
 }
 
-/** Account, after the prototype: who you are, your numbers, settings, and signing out. */
+/**
+ * Account, after the prototype: who you are (for customers, with how agents see them), your numbers, how you pay or
+ * what you set as an agent, and signing out.
+ */
 export default function Account() {
   const c = useColors();
   const { api, user, signOut } = useSession();
@@ -33,9 +38,9 @@ export default function Account() {
   const stats = useResource<Stats>('/v1/me/stats');
   // An agent's acceptance rate, completion rate and errands left this week, beside their rating (M9).
   const standing = useResource<Standing>(VARIANT === 'agent' ? '/v1/agent/standing' : null);
-  // The card errands are paid with first, beside Payment methods.
+  // The customer's saved cards, kept here rather than on a page of their own.
   const cards = useResource<{ cards: SavedCard[] }>(VARIANT === 'agent' ? null : '/v1/payment-methods');
-  const defaultCard = cards.data?.cards.find((card) => card.isDefault) ?? null;
+  const [seen, setSeen] = useState(false);
   useRealtimeEvent('offers.paused', standing.reloadSoon);
   // The pause's note goes once it has ended, the screen left open or not.
   const pausedUntil = standing.data?.offersPausedUntil ?? null;
@@ -104,17 +109,37 @@ export default function Account() {
         return stats.refresh();
       }}
     >
-      <View style={styles.acchead}>
-        <Avatar name={user?.firstName} size={62} />
-        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-          <Text style={styles.name} accessibilityRole="header" numberOfLines={2}>
-            {name}
-          </Text>
-          <Text variant="small" tone="ink3">
-            {user ? formatE164(user.phone, config?.country.phonePrefix ?? '') : '…'}
-          </Text>
+      {agent ? (
+        <View style={styles.acchead}>
+          <Avatar name={user?.firstName} size={62} />
+          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+            <Text style={styles.name} accessibilityRole="header" numberOfLines={2}>
+              {name}
+            </Text>
+            <Text variant="small" tone="ink3">
+              {user ? formatE164(user.phone, config?.country.phonePrefix ?? '') : '…'}
+            </Text>
+          </View>
         </View>
-      </View>
+      ) : (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`${name}. See how agents see you`}
+          onPress={() => setSeen(true)}
+          style={({ pressed }) => [styles.acchead, pressed && { opacity: 0.6 }]}
+        >
+          <Avatar name={user?.firstName} size={62} />
+          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+            <Text style={styles.name} numberOfLines={2}>
+              {name}
+            </Text>
+            <Text variant="small" tone="ink3">
+              See how agents see you
+            </Text>
+          </View>
+          <Icon name="chev" size={20} color={c.ink3} />
+        </Pressable>
+      )}
 
       <View style={styles.stats}>
         <Stat
@@ -139,16 +164,7 @@ export default function Account() {
         </>
       ) : null}
 
-      {agent ? null : (
-        <View style={styles.menu}>
-          <MenuRow
-            icon="paycard"
-            label="Payment methods"
-            detail={defaultCard ? cardLabel(defaultCard) : undefined}
-            onPress={() => router.push('/payment-methods')}
-          />
-        </View>
-      )}
+      {agent ? null : <PaymentMethods cards={cards} />}
 
       {agent ? (
         <View style={styles.menu}>
@@ -180,6 +196,7 @@ export default function Account() {
       <Text variant="note" tone="ink3">
         {agent ? 'Jiffo Agent' : 'Jiffo'} {Constants.expoConfig?.version ?? ''}
       </Text>
+      {agent ? null : <AgentsSeeYou visible={seen} onClose={() => setSeen(false)} user={user} stats={s} />}
     </TabPage>
   );
 }
@@ -206,33 +223,18 @@ function EmergencyMenu() {
   );
 }
 
-/** .mrow: a big settings row with an icon, and what it is set to in small print on the right. */
-function MenuRow({
-  icon,
-  label,
-  detail,
-  onPress,
-}: {
-  icon: string;
-  label: string;
-  detail?: string;
-  onPress: () => void;
-}) {
+/** .mrow: a big settings row with an icon. */
+function MenuRow({ icon, label, onPress }: { icon: string; label: string; onPress: () => void }) {
   const c = useColors();
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={detail ? `${label}: ${detail}` : label}
+      accessibilityLabel={label}
       onPress={onPress}
       style={({ pressed }) => [styles.mrow, pressed && { opacity: 0.6 }]}
     >
       <Icon name={icon} size={22} />
       <Text style={styles.mrowText}>{label}</Text>
-      {detail ? (
-        <Text variant="small" tone="ink3" numberOfLines={1} style={styles.mrowDetail}>
-          {detail}
-        </Text>
-      ) : null}
       <Icon name="chev" size={18} color={c.ink3} />
     </Pressable>
   );
@@ -264,7 +266,6 @@ const styles = StyleSheet.create({
   menu: { paddingVertical: 4 },
   mrow: { flexDirection: 'row', alignItems: 'center', gap: 18, minHeight: 56 },
   mrowText: { flex: 1, fontFamily: fonts.semibold, fontSize: 17.5 },
-  mrowDetail: { flexShrink: 1, maxWidth: '45%' },
   minor: { borderTopWidth: 1, paddingTop: 6 },
   minorRow: { minHeight: 46, justifyContent: 'center' },
   minorText: { fontFamily: fonts.medium, fontSize: 15.5 },

@@ -98,6 +98,50 @@ export function checkOutcome(
 export const repeatsCheck = (error: unknown) =>
   error instanceof ApiError && (error.status === 0 || error.code === 'card_check_in_progress');
 
+/**
+ * Asks for the page that adds a card, with one key per tap of Add, so a repeat of the same request opens the same
+ * page: a new key once an answer came, the same one when none did or the page is still opening (repeatsCheck).
+ */
+export function cardCheckStarter(newKey: () => string) {
+  let key = newKey();
+  return async (ask: (requestId: string) => Promise<CardCheck>) => {
+    try {
+      const check = await ask(key);
+      key = newKey();
+      return check;
+    } catch (e) {
+      if (!repeatsCheck(e)) key = newKey();
+      throw e;
+    }
+  };
+}
+
+/**
+ * The list with a card just saved in it, where the API lists it (the default first, then the newest), so it can be
+ * shown and chosen before the list loads again, or if that fails.
+ */
+export function withCard(cards: SavedCard[], card: SavedCard): SavedCard[] {
+  const others = cards
+    .filter((c) => c.id !== card.id)
+    .map((c) => (card.isDefault && c.isDefault ? { ...c, isDefault: false } : c));
+  if (card.isDefault) return [card, ...others];
+  return [...others.filter((c) => c.isDefault), card, ...others.filter((c) => !c.isDefault)];
+}
+
+/** What adding a card costs, and how many can be kept, as admin set them. */
+export interface CardRules {
+  checkKobo: number;
+  maxSaved: number;
+}
+
+/** The line under Add a card: what the check costs, or that no more fit (expired cards count until removed). */
+export function addCardNote(rules: CardRules | null, saved: number) {
+  if (!rules) return 'Pay with a debit card';
+  if (saved >= rules.maxSaved)
+    return `You can save up to ${rules.maxSaved} cards. Remove one in Account to add another`;
+  return `We check it with ${naira(rules.checkKobo)} and give it straight back`;
+}
+
 const TRIES = 4;
 const EVERY_MS = 2_000;
 

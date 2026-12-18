@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '../api/client';
 import {
+  addCardNote,
   brandName,
+  cardCheckStarter,
   cardLabel,
   cardNote,
   checkOutcome,
   repeatsCheck,
   settleCheck,
+  withCard,
+  type CardCheck,
   type ConfirmResult,
   type SavedCard,
 } from './cards';
@@ -84,6 +88,62 @@ describe('saved cards', () => {
     expect(repeatsCheck(new ApiError(500, 'error', 'Something went wrong'))).toBe(false);
     expect(repeatsCheck(new ApiError(429, 'too_many_card_checks', 'Too many cards tried today'))).toBe(false);
     expect(repeatsCheck(new Error('boom'))).toBe(false);
+  });
+
+  it('asks for one checkout per tap of Add, and for the same one only after no answer', async () => {
+    let made = 0;
+    const start = cardCheckStarter(() => `key-${++made}`);
+    const sent: string[] = [];
+    const answer = (with_: CardCheck | Error) => async (requestId: string) => {
+      sent.push(requestId);
+      if (with_ instanceof Error) throw with_;
+      return with_;
+    };
+    const check: CardCheck = { reference: 'jc-1', checkoutUrl: 'https://pay.example/jc-1', amountKobo: 5_000 };
+
+    await expect(start(answer(check))).resolves.toEqual(check);
+    await expect(start(answer(check))).resolves.toEqual(check);
+    // No answer, or the page still opening: the next tap asks the same, and opens the same page.
+    await expect(start(answer(new ApiError(0, 'network_error', 'Check your connection')))).rejects.toThrow();
+    await expect(start(answer(new ApiError(409, 'card_check_in_progress', 'Still opening')))).rejects.toThrow();
+    await expect(start(answer(check))).resolves.toEqual(check);
+    // Any other answer was final for its key.
+    await expect(start(answer(new ApiError(503, 'payments_unavailable', 'Not reachable')))).rejects.toThrow();
+    await expect(start(answer(check))).resolves.toEqual(check);
+
+    expect(sent).toEqual(['key-1', 'key-2', 'key-3', 'key-3', 'key-3', 'key-4', 'key-5']);
+  });
+
+  it('puts a card just saved where the list will have it, before the list loads again', () => {
+    const older: SavedCard = { ...visa, id: 'c0', last4: '1111', isDefault: false };
+    const master: SavedCard = { ...visa, id: 'c2', brand: 'mastercard', last4: '5555', isDefault: false };
+    // As the API lists them: the default first, then the newest.
+    expect(withCard([visa, older], master)).toEqual([visa, master, older]);
+    // The same card saved again: replaced, not listed twice.
+    expect(withCard([visa, master, older], { ...master, expYear: 2032 })).toEqual([
+      visa,
+      { ...master, expYear: 2032 },
+      older,
+    ]);
+    // The first card, or one saved when none is the default, is the default.
+    expect(withCard([], visa)).toEqual([visa]);
+    expect(withCard([older], { ...master, isDefault: true })).toEqual([{ ...master, isDefault: true }, older]);
+    // Only one default, whatever comes back.
+    expect(withCard([visa], { ...master, isDefault: true })).toEqual([
+      { ...master, isDefault: true },
+      { ...visa, isDefault: false },
+    ]);
+  });
+
+  it('says beside Add a card what the check costs, or that no more cards fit', () => {
+    const rules = { checkKobo: 5_000, maxSaved: 5 };
+    expect(addCardNote(rules, 0)).toBe('We check it with ₦50 and give it straight back');
+    expect(addCardNote(rules, 4)).toBe('We check it with ₦50 and give it straight back');
+    // Expired cards count too: they stay saved until removed.
+    expect(addCardNote(rules, 5)).toBe('You can save up to 5 cards. Remove one in Account to add another');
+    expect(addCardNote({ checkKobo: 10_000, maxSaved: 2 }, 1)).toBe('We check it with ₦100 and give it straight back');
+    // Before the country's settings have loaded.
+    expect(addCardNote(null, 3)).toBe('Pay with a debit card');
   });
 
   it('asks again a few times while the payment page is still finishing', async () => {

@@ -1,15 +1,16 @@
+import { useEffect } from 'react';
 import { View } from 'react-native';
-import { router } from 'expo-router';
 import { useColors } from '@/theme/theme';
 import { Button, Text } from '@/ui/kit';
 import { ModalSheet } from '@/ui/modal-sheet';
 import { Icon, List, Row } from '@/ui/parts';
-import { cardLabel, cardNote, type SavedCard } from './cards';
+import { AddCardNotes, AddCardRow, useAddCard, type CardsResource } from './add-card';
+import { cardLabel, cardNote } from './cards';
 import { payableCards } from './errand-pay';
 
 /**
  * How to pay, picked from a sheet: the customer's saved cards that still work, paying from the bank where it is
- * offered, and a way to add a card (Payment methods, which comes back here).
+ * offered, and adding a card there and then.
  */
 export function CardPicker({
   visible,
@@ -17,18 +18,33 @@ export function CardPicker({
   cards,
   selected,
   onPick,
+  pickAdded,
   bank,
 }: {
   visible: boolean;
   onClose: () => void;
-  cards: SavedCard[];
+  /** The customer's saved cards, as the screen loads them. */
+  cards: CardsResource;
   /** The card id chosen now, or 'transfer' or 'ussd'. */
   selected: string | null;
   onPick: (choice: string) => void;
+  /**
+   * Chooses a card as soon as it is added here, where choosing only changes the screen. Where it changes the errand,
+   * the customer picks it themselves, and sees it go through.
+   */
+  pickAdded?: boolean;
   /** Paying from the bank offered too, by transfer or USSD, with what it means here. */
   bank?: { transfer: string; ussd: string } | null;
 }) {
   const c = useColors();
+  // The sheet stays open to say how it went, with the new card in it.
+  const adding = useAddCard(cards, (card) => {
+    if (pickAdded) onPick(card.id);
+  });
+  const { clear } = adding;
+  useEffect(() => {
+    if (!visible) clear();
+  }, [visible, clear]);
   const tick = (on: boolean) => (on ? <Icon name="check" size={20} color={c.brandInk} /> : <View />);
   const pick = (choice: string) => {
     onPick(choice);
@@ -40,7 +56,7 @@ export function CardPicker({
         Pay with
       </Text>
       <List>
-        {payableCards(cards).map((card) => (
+        {payableCards(cards.data?.cards ?? []).map((card) => (
           <Row
             key={card.id}
             icon="paycard"
@@ -73,16 +89,9 @@ export function CardPicker({
             />
           </>
         ) : null}
-        <Row
-          icon="plus"
-          title="Add a card"
-          subtitle="Pay with a debit card"
-          onPress={() => {
-            onClose();
-            router.push('/payment-methods');
-          }}
-        />
+        <AddCardRow adding={adding} />
       </List>
+      <AddCardNotes adding={adding} />
     </ModalSheet>
   );
 }
