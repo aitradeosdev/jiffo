@@ -158,7 +158,7 @@ describe('Paystack payments', () => {
         authorization: { sender_name: 'ADA OBI', sender_bank: 'GTBank' },
       }),
     );
-    const status = await new PaystackPaymentsAdapter('sk', 'https://api.example.test', impl).verifyDeposit('jd-1');
+    const status = await new PaystackPaymentsAdapter('sk', 'https://api.example.test', impl).verifyPayment('jd-1');
     expect(calls[0]!.url).toBe('https://api.example.test/transaction/verify/jd-1');
     expect(status).toEqual({
       status: 'success',
@@ -167,7 +167,146 @@ describe('Paystack payments', () => {
       currency: 'NGN',
       senderName: 'ADA OBI',
       senderBank: 'GTBank',
+      providerId: null,
+      card: null,
     });
+  });
+
+  it('starts a card payment on the hosted checkout, cards only, coming back to our page', async () => {
+    const { impl, calls } = fakeFetch(() =>
+      ok({ authorization_url: 'https://checkout.paystack.com/abc', access_code: 'abc', reference: 'jc-1' }),
+    );
+    const adapter = new PaystackPaymentsAdapter('sk_test_1', 'https://api.example.test', impl);
+    const checkout = await adapter.startCardPayment({
+      reference: 'jc-1',
+      amountKobo: 5_000,
+      email: 'u@customers.jiffoapp.com',
+      callbackUrl: 'https://api.jiffo.test/v1/payments/return',
+    });
+    expect(checkout).toEqual({ checkoutUrl: 'https://checkout.paystack.com/abc' });
+    expect(calls[0]!.url).toBe('https://api.example.test/transaction/initialize');
+    expect((calls[0]!.init.headers as Record<string, string>).authorization).toBe('Bearer sk_test_1');
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({
+      email: 'u@customers.jiffoapp.com',
+      amount: 5_000,
+      reference: 'jc-1',
+      callback_url: 'https://api.jiffo.test/v1/payments/return',
+      channels: ['card'],
+    });
+  });
+
+  it("reads the card paid with when it can be charged again, and no card when it can't", async () => {
+    let authorization: Record<string, unknown> = {
+      authorization_code: 'AUTH_abc123',
+      bin: '408408',
+      last4: '4081',
+      exp_month: '12',
+      exp_year: '2030',
+      channel: 'card',
+      card_type: 'visa ',
+      bank: 'TEST BANK',
+      country_code: 'NG',
+      brand: 'Visa',
+      reusable: true,
+      signature: 'SIG_xyz',
+    };
+    const { impl, calls } = fakeFetch(() =>
+      ok({ id: 302961, status: 'success', amount: 5_000, fees: 75, currency: 'NGN', channel: 'card', authorization }),
+    );
+    const adapter = new PaystackPaymentsAdapter('sk', 'https://api.example.test', impl);
+    expect(await adapter.verifyPayment('jc-1')).toEqual({
+      status: 'success',
+      amountKobo: 5_000,
+      feesKobo: 75,
+      currency: 'NGN',
+      senderName: null,
+      senderBank: null,
+      providerId: '302961',
+      card: {
+        token: 'AUTH_abc123',
+        fingerprint: 'SIG_xyz',
+        brand: 'visa',
+        last4: '4081',
+        expMonth: 12,
+        expYear: 2030,
+        bank: 'TEST BANK',
+      },
+    });
+    expect(calls[0]!.url).toBe('https://api.example.test/transaction/verify/jc-1');
+    authorization = { ...authorization, reusable: false };
+    expect((await adapter.verifyPayment('jc-1')).card).toBeNull();
+    authorization = { channel: 'bank_transfer', sender_name: 'ADA OBI', sender_bank: 'GTBank', reusable: false };
+    expect((await adapter.verifyPayment('jc-1')).card).toBeNull();
+  });
+
+  it('refunds all or part of a payment, and reads where the refund is', async () => {
+    let status = 'pending';
+    const { impl, calls } = fakeFetch(({ url }) =>
+      url.endsWith('/refund')
+        ? ok({ id: 3018284, status: 'pending', amount: 5_000, transaction: { id: 302961, reference: 'jc-1' } })
+        : ok({ id: 3018284, status }),
+    );
+    const adapter = new PaystackPaymentsAdapter('sk', 'https://api.example.test', impl);
+    expect(await adapter.refund({ reference: 'jc-1', providerId: '302961', amountKobo: 5_000 })).toEqual({
+      refundId: '3018284',
+      status: 'pending',
+    });
+    expect(calls[0]!.url).toBe('https://api.example.test/refund');
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({ transaction: 'jc-1', amount: 5_000 });
+    expect(await adapter.verifyRefund('3018284')).toEqual({ status: 'pending', reason: 'pending' });
+    expect(calls[1]!.url).toBe('https://api.example.test/refund/3018284');
+    status = 'processing';
+    expect((await adapter.verifyRefund('3018284')).status).toBe('pending');
+    status = 'processed';
+    expect((await adapter.verifyRefund('3018284')).status).toBe('processed');
+    status = 'failed';
+    expect((await adapter.verifyRefund('3018284')).status).toBe('failed');
+    // Waiting at Paystack for the customer's bank details: still on its way, and the reason says why.
+    status = 'needs-attention';
+    expect(await adapter.verifyRefund('3018284')).toEqual({ status: 'pending', reason: 'needs-attention' });
+  });
+
+  it("lists a payment's refunds, so one whose answer was lost is found before it is asked again", async () => {
+    const { impl, calls } = fakeFetch(() =>
+      ok([
+        { id: 11, amount: 5_000, status: 'processed', transaction: 302961 },
+        { id: 12, amount: 2_000, status: 'pending', transaction: 302961 },
+        // Another payment's refund, in case Paystack lists more than the reference asked for.
+        { id: 13, amount: 5_000, status: 'pending', transaction: 999999 },
+        { id: 14, amount: 1_000, status: 'needs-attention', transaction: { id: 302961, reference: 'jc-1' } },
+      ]),
+    );
+    const adapter = new PaystackPaymentsAdapter('sk', 'https://api.example.test', impl);
+    expect(await adapter.listRefunds({ reference: 'jc-1', providerId: '302961' })).toEqual([
+      { refundId: '11', amountKobo: 5_000, status: 'processed' },
+      { refundId: '12', amountKobo: 2_000, status: 'pending' },
+      { refundId: '14', amountKobo: 1_000, status: 'pending' },
+    ]);
+    expect(calls[0]!.url).toBe('https://api.example.test/refund?reference=jc-1&perPage=100');
+    expect(calls[0]!.init.method).toBe('GET');
+  });
+
+  it('stops a saved card being charged again', async () => {
+    const { impl, calls } = fakeFetch(() => ok(null));
+    await new PaystackPaymentsAdapter('sk', 'https://api.example.test', impl).forgetCard('AUTH_abc123');
+    expect(calls[0]!.url).toBe('https://api.example.test/customer/deactivate_authorization');
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({ authorization_code: 'AUTH_abc123' });
+  });
+
+  it('passes news of a refund on under the payment it refunds', () => {
+    const adapter = new PaystackPaymentsAdapter('sk_live_secret');
+    const sign = (payload: unknown) => {
+      const body = Buffer.from(JSON.stringify(payload));
+      return adapter.parseWebhook(body, {
+        'x-paystack-signature': createHmac('sha512', 'sk_live_secret').update(body).digest('hex'),
+      });
+    };
+    expect(
+      sign({ event: 'refund.processed', data: { id: 77, status: 'processed', transaction_reference: 'jc-4' } }),
+    ).toMatchObject({ kind: 'refund', reference: 'jc-4', eventKey: 'refund.processed:77' });
+    expect(
+      sign({ event: 'refund.failed', data: { id: 78, status: 'failed', transaction: { id: 9, reference: 'jc-5' } } }),
+    ).toMatchObject({ kind: 'refund', reference: 'jc-5', eventKey: 'refund.failed:78' });
   });
 
   it('maps transfer statuses and errors', async () => {
@@ -217,7 +356,7 @@ describe('Paystack payments', () => {
     const body = Buffer.from(JSON.stringify({ event: 'charge.success', data: { id: 42, reference: 'jd-9' } }));
     const signature = createHmac('sha512', 'sk_live_secret').update(body).digest('hex');
     expect(adapter.parseWebhook(body, { 'x-paystack-signature': signature })).toMatchObject({
-      kind: 'deposit',
+      kind: 'charge',
       reference: 'jd-9',
       eventKey: 'charge.success:42',
     });
@@ -240,7 +379,7 @@ describe('Paystack payments', () => {
     };
     expect(
       signed({ event: 'charge.success', data: { id: 1, reference: 'T1', channel: 'dedicated_nuban' } }),
-    ).toMatchObject({ kind: 'deposit', reference: 'T1' });
+    ).toMatchObject({ kind: 'charge', reference: 'T1' });
     // News about issuing one is no longer anything to act on.
     expect(
       signed({ event: 'dedicatedaccount.assign.success', data: { customer: { customer_code: 'CUS_7' } } }),
@@ -1086,23 +1225,124 @@ describe('Flutterwave payments', () => {
       amount: 5000,
     });
 
-    expect(await flw.verifyDeposit('jd-1')).toEqual({
+    expect(await flw.verifyPayment('jd-1')).toEqual({
       status: 'success',
       amountKobo: 500_000,
       feesKobo: 7_000,
       currency: 'NGN',
       senderName: 'ADA OBI',
       senderBank: null,
+      providerId: null,
+      card: null,
     });
     expect(calls[1]!.url).toBe('https://api.flutterwave.test/v3/transactions/verify_by_reference?tx_ref=jd-1');
 
     // Nothing paid yet means waiting; any other refusal is an error, not "waiting".
     expect(
-      (await make(fakeFetch(() => refused('No transaction was found for this id')).impl).verifyDeposit('x')).status,
+      (await make(fakeFetch(() => refused('No transaction was found for this id')).impl).verifyPayment('x')).status,
     ).toBe('pending');
     await expect(
-      make(fakeFetch(() => refused('Invalid authorization key', 401)).impl).verifyDeposit('x'),
+      make(fakeFetch(() => refused('Invalid authorization key', 401)).impl).verifyPayment('x'),
     ).rejects.toThrow(/Invalid authorization/);
+  });
+
+  it('takes card payments on the hosted checkout, in naira, and reads the card paid with', async () => {
+    const { impl, calls } = fakeFetch(({ url }) =>
+      url.endsWith('/v3/payments')
+        ? ok({ link: 'https://checkout.flutterwave.com/v3/hosted/pay/abc' })
+        : ok({
+            id: 288200108,
+            status: 'successful',
+            amount: 50,
+            app_fee: 0.7,
+            currency: 'NGN',
+            payment_type: 'card',
+            card: {
+              first_6digits: '553188',
+              last_4digits: '2950',
+              issuer: 'MASTERCARD CREDIT',
+              country: 'NG',
+              type: 'MASTERCARD',
+              token: 'flw-t1nf-abc',
+              expiry: '09/32',
+            },
+          }),
+    );
+    const flw = make(impl);
+    expect(
+      await flw.startCardPayment({
+        reference: 'jc-1',
+        amountKobo: 5_000,
+        email: 'u@customers.jiffoapp.com',
+        callbackUrl: 'https://api.jiffo.test/v1/payments/return',
+      }),
+    ).toEqual({ checkoutUrl: 'https://checkout.flutterwave.com/v3/hosted/pay/abc' });
+    expect(calls[0]!.url).toBe('https://api.flutterwave.test/v3/payments');
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({
+      tx_ref: 'jc-1',
+      amount: 50,
+      currency: 'NGN',
+      redirect_url: 'https://api.jiffo.test/v1/payments/return',
+      payment_options: 'card',
+      customer: { email: 'u@customers.jiffoapp.com' },
+      customizations: { title: 'Jiffo' },
+    });
+    const paid = await flw.verifyPayment('jc-1');
+    expect(paid).toMatchObject({ status: 'success', amountKobo: 5_000, feesKobo: 70, providerId: '288200108' });
+    expect(paid.card).toEqual({
+      token: 'flw-t1nf-abc',
+      fingerprint: expect.stringMatching(/^[0-9a-f]{32}$/),
+      brand: 'mastercard',
+      last4: '2950',
+      expMonth: 9,
+      expYear: 2032,
+      bank: null,
+    });
+  });
+
+  it("refunds by Flutterwave's own payment id, in naira, and reads the refund", async () => {
+    let status = 'completed';
+    const { impl, calls } = fakeFetch(({ url }) =>
+      url.endsWith('/refund') ? ok({ id: 75923, status: 'pending', amount_refunded: 50 }) : ok({ id: 75923, status }),
+    );
+    const flw = make(impl);
+    expect(await flw.refund({ reference: 'jc-1', providerId: '288200108', amountKobo: 5_000 })).toEqual({
+      refundId: '75923',
+      status: 'pending',
+    });
+    expect(calls[0]!.url).toBe('https://api.flutterwave.test/v3/transactions/288200108/refund');
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({ amount: 50 });
+    expect(await flw.verifyRefund('75923')).toEqual({ status: 'processed', reason: 'completed' });
+    expect(calls[1]!.url).toBe('https://api.flutterwave.test/v3/refunds/75923');
+    status = 'pending-bank-transfer';
+    expect((await flw.verifyRefund('75923')).status).toBe('pending');
+    // Flutterwave's own example of a finished card refund.
+    status = 'completed-mpgs';
+    expect((await flw.verifyRefund('75923')).status).toBe('processed');
+    status = 'failed';
+    expect((await flw.verifyRefund('75923')).status).toBe('failed');
+    // Flutterwave refunds by its own id for the payment: without it, there is nothing to ask.
+    await expect(flw.refund({ reference: 'jc-1', providerId: null, amountKobo: 5_000 })).rejects.toThrow(/id/);
+    // Flutterwave has nothing to call when a card is removed.
+    await flw.forgetCard('flw-t1nf-abc');
+    expect(calls).toHaveLength(5);
+  });
+
+  it("lists a payment's refunds by Flutterwave's own id for it, in kobo", async () => {
+    const { impl, calls } = fakeFetch(() =>
+      ok([
+        { id: 258505, amount_refunded: 50, status: 'completed-mpgs', transaction_id: 288200108 },
+        { id: 258506, amount_refunded: 20.5, status: 'pending', transaction_id: 288200108 },
+        { id: 258507, amount_refunded: 50, status: 'pending', transaction_id: 1 },
+      ]),
+    );
+    const flw = make(impl);
+    expect(await flw.listRefunds({ reference: 'jc-1', providerId: '288200108' })).toEqual([
+      { refundId: '258505', amountKobo: 5_000, status: 'processed' },
+      { refundId: '258506', amountKobo: 2_050, status: 'pending' },
+    ]);
+    expect(calls[0]!.url).toBe('https://api.flutterwave.test/v3/refunds?id=288200108');
+    await expect(flw.listRefunds({ reference: 'jc-1', providerId: null })).rejects.toThrow(/id/);
   });
 
   it('pays out to bank details and looks transfers up by their id, or by our reference', async () => {
@@ -1157,7 +1397,7 @@ describe('Flutterwave payments', () => {
     const body = Buffer.from(
       JSON.stringify({ event: 'charge.completed', data: { id: 1, tx_ref: 'jd-1', status: 'successful' } }),
     );
-    expect(flw.parseWebhook(body, { 'verif-hash': 'hash-123' })).toMatchObject({ kind: 'deposit', reference: 'jd-1' });
+    expect(flw.parseWebhook(body, { 'verif-hash': 'hash-123' })).toMatchObject({ kind: 'charge', reference: 'jd-1' });
     expect(flw.parseWebhook(body, { 'verif-hash': 'nope' })).toBeNull();
     expect(flw.parseWebhook(body, {})).toBeNull();
     const transfer = Buffer.from(JSON.stringify({ event: 'transfer.completed', data: { id: 2, reference: 'jp-1' } }));
@@ -1178,7 +1418,7 @@ describe('Flutterwave payments', () => {
       }),
     );
     expect(flw.parseWebhook(body, { 'verif-hash': 'hash-123' })).toMatchObject({
-      kind: 'deposit',
+      kind: 'charge',
       reference: 'jva-6f1c2e7a-1b2c-4d3e-8f90-a1b2c3d4e5f6-m1',
     });
   });

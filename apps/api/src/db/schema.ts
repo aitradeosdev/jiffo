@@ -966,6 +966,8 @@ export const LEDGER_ACCOUNT_TYPES = [
   'fee_escrow',
   'item_escrow',
   'payouts_in_transit',
+  /** Money owed back to customers through the payments provider, until it has reached them. */
+  'refunds_in_transit',
   'platform_revenue',
   'provider_cash',
   'provider_fees',
@@ -1088,6 +1090,155 @@ export const deposits = pgTable(
     index('deposits_user_idx').on(t.userId, t.createdAt),
     // The admin list: a country's top-ups, newest first.
     index('deposits_country_created_idx').on(t.countryCode, t.createdAt, t.id),
+  ],
+);
+
+/**
+ * A customer's saved card, charged again by its token (Paystack's authorization code, Flutterwave's card token).
+ * Saved from a small payment on the provider's own checkout, which is given straight back (CardsService).
+ */
+export const paymentCards = pgTable(
+  'payment_cards',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id),
+    countryCode: char('country_code', { length: 2 })
+      .notNull()
+      .references(() => countries.code),
+    /** The payments provider the token belongs to: only it can charge the card. */
+    provider: text('provider').notNull(),
+    /** What charges the card again: a secret, encrypted at rest (fields.ts). Never sent to the apps. */
+    token: encrypted('payment_cards', 'token').notNull(),
+    /** The provider's mark for the card itself, so a customer saves each card once. */
+    fingerprint: text('fingerprint').notNull(),
+    /** Lower case: visa, mastercard, verve and so on. */
+    brand: text('brand').notNull(),
+    last4: text('last4').notNull(),
+    expMonth: integer('exp_month').notNull(),
+    expYear: integer('exp_year').notNull(),
+    bank: text('bank'),
+    /** The email the card was first paid with, which Paystack wants again on every charge. */
+    email: text('email').notNull(),
+    isDefault: boolean('is_default').notNull().default(false),
+    createdAt: createdAt(),
+    removedAt: timestamp('removed_at', { withTimezone: true }),
+  },
+  (t) => [
+    index('payment_cards_user_idx').on(t.userId, t.createdAt),
+    uniqueIndex('payment_cards_fingerprint_uq')
+      .on(t.userId, t.provider, t.fingerprint)
+      .where(sql`${t.removedAt} is null`),
+    // One default card at a time.
+    uniqueIndex('payment_cards_default_uq')
+      .on(t.userId)
+      .where(sql`${t.isDefault} and ${t.removedAt} is null`),
+  ],
+);
+
+export const PAYMENT_PURPOSES = ['card_check'] as const;
+export const PAYMENT_METHODS = ['checkout'] as const;
+
+/**
+ * Money a customer pays through the payments provider, other than the wallet top-ups of before (deposits).
+ * card_check: the small payment on the provider's checkout that saves a card, given straight back.
+ */
+export const payments = pgTable(
+  'payments',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id),
+    countryCode: char('country_code', { length: 2 })
+      .notNull()
+      .references(() => countries.code),
+    /** The provider that took it: it is asked about the payment, and gives back any refund, even after a switch. */
+    provider: text('provider').notNull(),
+    reference: text('reference').notNull(),
+    /** The address the provider has for the customer: made from their id, and the same on every charge of a card. */
+    email: text('email').notNull(),
+    purpose: text('purpose', { enum: PAYMENT_PURPOSES }).notNull(),
+    /** checkout: on the provider's own page. */
+    method: text('method', { enum: PAYMENT_METHODS }).notNull(),
+    status: text('status', { enum: ['pending', 'succeeded', 'failed'] })
+      .notNull()
+      .default('pending'),
+    amountKobo: kobo('amount_kobo').notNull(),
+    /** What the provider says arrived, and its fees. */
+    paidKobo: kobo('paid_kobo'),
+    feesKobo: kobo('fees_kobo'),
+    /** The provider's own id for the payment, which some providers' refunds need (Flutterwave's). */
+    providerPaymentId: text('provider_payment_id'),
+    checkoutUrl: text('checkout_url'),
+    /** Where the provider's checkout sends the customer back to: the app, from an allow-list. */
+    returnTo: text('return_to'),
+    /** The card saved from this payment. */
+    cardId: uuid('card_id').references(() => paymentCards.id),
+    /**
+     * Why it didn't do what it was for: declined or not_paid; or, for a card check that went through, why no
+     * card was saved (not_reusable, too_many_cards).
+     */
+    failureReason: text('failure_reason'),
+    /** The app's key for the request, so a repeated tap starts one payment. */
+    requestKey: text('request_key'),
+    createdAt: createdAt(),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex('payments_reference_uq').on(t.reference),
+    uniqueIndex('payments_request_key_uq').on(t.userId, t.requestKey),
+    index('payments_user_idx').on(t.userId, t.createdAt),
+    index('payments_status_idx').on(t.status, t.createdAt),
+  ],
+);
+
+/** Money given back to a customer through the provider, from one of their payments, to wherever it came from. */
+export const refunds = pgTable(
+  'refunds',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    paymentId: uuid('payment_id')
+      .notNull()
+      .references(() => payments.id),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id),
+    countryCode: char('country_code', { length: 2 })
+      .notNull()
+      .references(() => countries.code),
+    /** The payment's provider: only it can give the money back. */
+    provider: text('provider').notNull(),
+    amountKobo: kobo('amount_kobo').notNull(),
+    /** Why it goes back: card_check for the payment that saved a card. */
+    reason: text('reason').notNull(),
+    /**
+     * requested: not yet with the provider. pending: the provider has it. processed: back with the customer.
+     * failed: the provider couldn't give it back, and finance takes it from there.
+     */
+    status: text('status', { enum: ['requested', 'pending', 'processed', 'failed'] })
+      .notNull()
+      .default('requested'),
+    providerRefundId: text('provider_refund_id'),
+    failureReason: text('failure_reason'),
+    /** Times it was handed to the provider. */
+    attempts: integer('attempts').notNull().default(0),
+    /** Set while one run is sending it, so two never send it at once. */
+    sendingUntil: timestamp('sending_until', { withTimezone: true }),
+    /** When the provider was last asked about it: one on its way for days is asked now and then, not every run. */
+    checkedAt: timestamp('checked_at', { withTimezone: true }),
+    createdAt: createdAt(),
+    sentAt: timestamp('sent_at', { withTimezone: true }),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+  },
+  (t) => [
+    index('refunds_payment_idx').on(t.paymentId),
+    // A refund at the provider is one of ours, once.
+    uniqueIndex('refunds_provider_refund_uq').on(t.provider, t.providerRefundId),
+    index('refunds_status_idx').on(t.status, t.createdAt),
+    index('refunds_user_idx').on(t.userId, t.createdAt),
+    check('refunds_amount_ck', sql`${t.amountKobo} > 0`),
   ],
 );
 

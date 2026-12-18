@@ -16,6 +16,7 @@ import { Avatar, Icon } from '@/ui/parts';
 import { TabPage } from '@/ui/tab-page';
 import { pausedNote, standingFigures, type Standing } from '@/agent/standing';
 import { useEmergency } from '@/safety/use-emergency';
+import { cardLabel, type SavedCard } from '@/payments/cards';
 
 interface Stats {
   ratingAvg: number | null;
@@ -32,6 +33,9 @@ export default function Account() {
   const stats = useResource<Stats>('/v1/me/stats');
   // An agent's acceptance rate, completion rate and errands left this week, beside their rating (M9).
   const standing = useResource<Standing>(VARIANT === 'agent' ? '/v1/agent/standing' : null);
+  // The card errands are paid with first, beside Payment methods.
+  const cards = useResource<{ cards: SavedCard[] }>(VARIANT === 'agent' ? null : '/v1/payment-methods');
+  const defaultCard = cards.data?.cards.find((card) => card.isDefault) ?? null;
   useRealtimeEvent('offers.paused', standing.reloadSoon);
   // The pause's note goes once it has ended, the screen left open or not.
   const pausedUntil = standing.data?.offersPausedUntil ?? null;
@@ -96,6 +100,7 @@ export default function Account() {
       refreshing={stats.refreshing}
       onRefresh={() => {
         void standing.refresh();
+        void cards.refresh();
         return stats.refresh();
       }}
     >
@@ -133,6 +138,17 @@ export default function Account() {
           ) : null}
         </>
       ) : null}
+
+      {agent ? null : (
+        <View style={styles.menu}>
+          <MenuRow
+            icon="paycard"
+            label="Payment methods"
+            detail={defaultCard ? cardLabel(defaultCard) : undefined}
+            onPress={() => router.push('/payment-methods')}
+          />
+        </View>
+      )}
 
       {agent ? (
         <View style={styles.menu}>
@@ -190,18 +206,33 @@ function EmergencyMenu() {
   );
 }
 
-/** .mrow: a big settings row with an icon. */
-function MenuRow({ icon, label, onPress }: { icon: string; label: string; onPress: () => void }) {
+/** .mrow: a big settings row with an icon, and what it is set to in small print on the right. */
+function MenuRow({
+  icon,
+  label,
+  detail,
+  onPress,
+}: {
+  icon: string;
+  label: string;
+  detail?: string;
+  onPress: () => void;
+}) {
   const c = useColors();
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={label}
+      accessibilityLabel={detail ? `${label}: ${detail}` : label}
       onPress={onPress}
       style={({ pressed }) => [styles.mrow, pressed && { opacity: 0.6 }]}
     >
       <Icon name={icon} size={22} />
       <Text style={styles.mrowText}>{label}</Text>
+      {detail ? (
+        <Text variant="small" tone="ink3" numberOfLines={1} style={styles.mrowDetail}>
+          {detail}
+        </Text>
+      ) : null}
       <Icon name="chev" size={18} color={c.ink3} />
     </Pressable>
   );
@@ -233,6 +264,7 @@ const styles = StyleSheet.create({
   menu: { paddingVertical: 4 },
   mrow: { flexDirection: 'row', alignItems: 'center', gap: 18, minHeight: 56 },
   mrowText: { flex: 1, fontFamily: fonts.semibold, fontSize: 17.5 },
+  mrowDetail: { flexShrink: 1, maxWidth: '45%' },
   minor: { borderTopWidth: 1, paddingTop: 6 },
   minorRow: { minHeight: 46, justifyContent: 'center' },
   minorText: { fontFamily: fonts.medium, fontSize: 15.5 },

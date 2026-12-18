@@ -97,7 +97,7 @@ describe('customers without an ID check', () => {
     });
     const told = t.payments.webhook('charge.success', { id: 4_405, reference, channel: 'dedicated_nuban' });
     // The provider can't be asked about it: answered as not done, so it delivers the webhook again later.
-    const verify = vi.spyOn(t.payments, 'verifyDeposit').mockRejectedValueOnce(new Error('connect ETIMEDOUT'));
+    const verify = vi.spyOn(t.payments, 'verifyPayment').mockRejectedValueOnce(new Error('connect ETIMEDOUT'));
     expect((await deliverWebhook(t, told)).status).toBeGreaterThanOrEqual(500);
     expect(verify).toHaveBeenCalledWith(reference);
     // Not shown as paid yet: the same.

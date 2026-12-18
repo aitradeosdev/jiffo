@@ -297,7 +297,7 @@ describe('admin: providers', () => {
     await api('post', '/payments/paystack/test').expect(200);
     await switchProvider(t, 'payments', 'paystack');
 
-    const verify = vi.spyOn(PaystackPaymentsAdapter.prototype, 'verifyDeposit');
+    const verify = vi.spyOn(PaystackPaymentsAdapter.prototype, 'verifyPayment');
     const [deposit] = await t.db.select().from(deposits).where(eq(deposits.id, started.body.id));
     await deliverWebhook(t, t.payments.pay(deposit!.reference)).expect(200);
     expect(verify).not.toHaveBeenCalled();
@@ -361,7 +361,7 @@ describe('admin: providers', () => {
     const [deposit] = await t.db.select().from(deposits).where(eq(deposits.id, started.body.id));
     expect(deposit!.provider).toBe('flutterwave');
 
-    const verify = vi.spyOn(FlutterwavePaymentsAdapter.prototype, 'verifyDeposit');
+    const verify = vi.spyOn(FlutterwavePaymentsAdapter.prototype, 'verifyPayment');
     // The webhook can arrive before the API shows the payment: answered as not done, so it comes again.
     verify.mockResolvedValueOnce({
       status: 'pending',
@@ -370,6 +370,8 @@ describe('admin: providers', () => {
       currency: 'NGN',
       senderName: null,
       senderBank: null,
+      providerId: null,
+      card: null,
     });
     verify.mockResolvedValue({
       status: 'success',
@@ -378,6 +380,8 @@ describe('admin: providers', () => {
       currency: 'NGN',
       senderName: null,
       senderBank: null,
+      providerId: '288200108',
+      card: null,
     });
     const hook = JSON.stringify({ event: 'charge.completed', data: { id: 99, tx_ref: deposit!.reference } });
     const send = (hash: string) =>

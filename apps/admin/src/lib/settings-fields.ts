@@ -122,6 +122,14 @@ export const SECTIONS: Section[] = [
         help: 'Leave empty for no limit.',
       },
       { path: 'limits.minWithdrawalKobo', label: 'Smallest withdrawal', kind: 'naira' },
+      {
+        path: 'limits.cardCheckKobo',
+        label: 'Adding a card costs',
+        kind: 'naira',
+        help: "Paid on the payment provider's page to save the card, and given straight back. Paystack takes ₦50 or more.",
+      },
+      { path: 'limits.maxSavedCards', label: 'Cards a customer can save', kind: 'count' },
+      { path: 'limits.cardChecksPerDay', label: 'Cards a customer can try in a day', kind: 'count' },
     ],
   },
   {

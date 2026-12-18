@@ -39,6 +39,9 @@ const ALERT_KINDS: Record<string, string> = {
   transfer_otp_on: 'Transfer OTP is on',
   revenue_negative: 'Revenue below zero',
   deposit_unknown: 'Payment for an unknown top-up',
+  refund_failed: 'Refund refused by the provider',
+  refund_unclear: 'Refund in an unclear state',
+  refund_slow: 'Refund taking too long',
   sms_spend: 'Many sign-in codes sent',
 };
 
