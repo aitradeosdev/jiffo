@@ -58,6 +58,13 @@ jobs:
       - name: Audit what the apps ship
         # Fails on a high or critical advisory, except those accepted in pnpm-workspace.yaml with a reason.
         run: pnpm audit --prod --audit-level=high
+      - name: The app's packages match its Expo SDK
+        # The app is built against the exact versions its Expo SDK sets (React, React Native, expo-*). Another
+        # version of one passes every check here and fails on phones. Offline, it compares with the SDK installed,
+        # not Expo's newest release, so a new Expo release doesn't fail this.
+        env:
+          EXPO_OFFLINE: '1'
+        run: pnpm --filter @jiffo/mobile check:sdk
       - name: Build
         run: pnpm build
       - name: Check the API build wires up
