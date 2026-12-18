@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { TermiiMessagingAdapter } from '../src/adapters/messaging';
-import { adminApprovals, adminAudit, admins, errands, providerSettings, users } from '../src/db/schema';
+import { adminApprovals, adminAudit, admins, errands, ledgerAccounts, providerSettings, users } from '../src/db/schema';
 import { ProvidersService } from '../src/providers/providers.service';
 import {
   act,
@@ -230,6 +230,27 @@ describe('admin approvals', () => {
     });
     expect((await approve(two.body.approval.id, owner)).status).toBe(409);
     expect((await balanceOf(t, earner)).availableKobo).toBe(before);
+  });
+
+  it('refuses, when approved, a wallet adjustment asked for before customers had no wallet', async () => {
+    // Saved before the change, for someone who uses both apps: only an agent's balance can move now.
+    const asked = await credit(finance).expect(202);
+    const { payload } = await rowOf(asked.body.approval.id);
+    await t.db
+      .update(adminApprovals)
+      .set({ payload: { ...payload, account: 'customer_wallet' } })
+      .where(eq(adminApprovals.id, asked.body.approval.id));
+    const before = (await balanceOf(t, earner)).availableKobo;
+    const refused = await approve(asked.body.approval.id, financeTwo);
+    expect(refused.status).toBe(422);
+    expect(refused.body.error.code).toBe('wrong_account');
+    expect(await rowOf(asked.body.approval.id)).toMatchObject({ status: 'failed' });
+    expect((await balanceOf(t, earner)).availableKobo).toBe(before);
+    const wallets = await t.db
+      .select({ balance: ledgerAccounts.balance })
+      .from(ledgerAccounts)
+      .where(and(eq(ledgerAccounts.ownerId, earner.userId), eq(ledgerAccounts.type, 'customer_wallet')));
+    expect(wallets.every((w) => w.balance === 0)).toBe(true);
   });
 
   it('lets a request lapse, and checks the asker is still allowed when it runs', async () => {

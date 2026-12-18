@@ -496,6 +496,11 @@ export class MoneyAdminService {
     const query = tx.select().from(users).where(eq(users.id, input.personId));
     const [person] = lock ? await query.for('update') : await query;
     if (!person) throw notFound('person_not_found', 'Person not found');
+    // Checked here too, not only in the request's schema: a request approved later runs what was stored, which may
+    // have been asked for before customers had no wallet.
+    if (!(ADJUSTABLE_ACCOUNTS as readonly string[]).includes(input.account)) {
+      throw unprocessable('wrong_account', 'Only an agent balance can be adjusted');
+    }
     const [isAgent] = await tx
       .select({ id: devices.id })
       .from(devices)
