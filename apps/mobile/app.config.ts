@@ -227,6 +227,10 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     orientation: 'portrait',
     icon: `./assets/${variant}/icon.png`,
     userInterfaceStyle: 'automatic',
+    // The window behind the screens, shown wherever none has drawn yet, until the app sets the colour of the
+    // phone's theme (app/_layout.tsx): the light theme's background (src/theme/tokens.ts; a test keeps them
+    // the same). expo-system-ui applies both settings on Android.
+    backgroundColor: '#FFFFFF',
     ios: {
       bundleIdentifier: v.bundleId,
       supportsTablet: false,

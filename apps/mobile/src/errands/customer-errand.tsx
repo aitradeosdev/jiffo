@@ -1,8 +1,6 @@
 import { useEffect } from 'react';
-import { ActivityIndicator, View } from 'react-native';
-import { useColors } from '@/theme/theme';
-import { Text } from '@/ui/kit';
 import { EndedErrand } from './ended';
+import { ErrandLoading } from './loading';
 import { Matching } from './matching';
 import { CustomerRate } from './rate';
 import { CustomerTrip } from './trip';
@@ -15,7 +13,6 @@ import { useErrand, useHandoffPin } from './use-errand';
  * Its actions come from the server's allowedEvents.
  */
 export function CustomerErrand({ id }: { id: string }) {
-  const c = useColors();
   const state = useErrand(id);
   const { errand, error, reload, can, act, busy, actionError, shortKobo } = state;
   const pin = useHandoffPin(errand);
@@ -29,13 +26,7 @@ export function CustomerErrand({ id }: { id: string }) {
     return () => clearInterval(timer);
   }, [matching, reload]);
 
-  if (!errand) {
-    return (
-      <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: c.bg, padding: 24 }}>
-        {error ? <Text tone="danger">{error}</Text> : <ActivityIndicator />}
-      </View>
-    );
-  }
+  if (!errand) return <ErrandLoading error={error} retry={reload} backLabel="Back to home" />;
   if (errand.status === 'requested') {
     return (
       <Matching

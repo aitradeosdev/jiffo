@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { Redirect, Stack, usePathname } from 'expo-router';
 import { useSession } from '@/auth/session';
 import { Connecting } from '@/ui/connecting';
@@ -11,6 +11,10 @@ import { ApplicationProvider, useApplication } from '@/agent/application';
 import { VARIANT } from '@/config';
 import { Button } from '@/ui/kit';
 import { ObScreen, Question } from '@/ui/onboarding';
+import { modalScreen, stackScreens } from '@/theme/navigation';
+
+const SCREENS = stackScreens(Platform.OS);
+const MODAL = modalScreen(Platform.OS);
 
 /** Screens an agent uses while applying: the application itself, and the steps it shares with the app. */
 const APPLYING = ['/apply', '/name', '/payout-account', '/pin', '/preferences'];
@@ -26,13 +30,13 @@ export default function AppLayout() {
   if (!user.firstName && path !== '/name') return <Redirect href="/name" />;
   const app = (
     <DraftProvider>
-      <Stack screenOptions={{ headerShown: false }}>
-        <Stack.Screen name="place" options={{ presentation: 'modal' }} />
-        <Stack.Screen name="category" options={{ presentation: 'modal' }} />
-        <Stack.Screen name="when" options={{ presentation: 'modal' }} />
-        <Stack.Screen name="topup" options={{ presentation: 'modal' }} />
-        <Stack.Screen name="withdraw" options={{ presentation: 'modal' }} />
-        <Stack.Screen name="payout-account" options={{ presentation: 'modal' }} />
+      <Stack screenOptions={SCREENS}>
+        <Stack.Screen name="place" options={MODAL} />
+        <Stack.Screen name="category" options={MODAL} />
+        <Stack.Screen name="when" options={MODAL} />
+        <Stack.Screen name="topup" options={MODAL} />
+        <Stack.Screen name="withdraw" options={MODAL} />
+        <Stack.Screen name="payout-account" options={MODAL} />
       </Stack>
     </DraftProvider>
   );
