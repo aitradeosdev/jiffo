@@ -23,8 +23,23 @@ export class SwitchingPayments implements PaymentsAdapter {
   createTransferDeposit(...a: Parameters<PaymentsAdapter['createTransferDeposit']>) {
     return this.to.createTransferDeposit(...a);
   }
-  verifyDeposit(...a: Parameters<PaymentsAdapter['verifyDeposit']>) {
-    return this.to.verifyDeposit(...a);
+  verifyPayment(...a: Parameters<PaymentsAdapter['verifyPayment']>) {
+    return this.to.verifyPayment(...a);
+  }
+  startCardPayment(...a: Parameters<PaymentsAdapter['startCardPayment']>) {
+    return this.to.startCardPayment(...a);
+  }
+  refund(...a: Parameters<PaymentsAdapter['refund']>) {
+    return this.to.refund(...a);
+  }
+  verifyRefund(...a: Parameters<PaymentsAdapter['verifyRefund']>) {
+    return this.to.verifyRefund(...a);
+  }
+  listRefunds(...a: Parameters<PaymentsAdapter['listRefunds']>) {
+    return this.to.listRefunds(...a);
+  }
+  forgetCard(...a: Parameters<PaymentsAdapter['forgetCard']>) {
+    return this.to.forgetCard(...a);
   }
   listBanks() {
     return this.to.listBanks();

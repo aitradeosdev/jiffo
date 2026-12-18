@@ -7,6 +7,8 @@ describe('links into the app (docs/security-plan.md, MB5)', () => {
     expect(safeLinkPath('jiffo-agent://identity-done?for=agent')).toBe('/identity-done');
     expect(safeLinkPath('jiffo:///identity-done/')).toBe('/identity-done');
     expect(safeLinkPath('/identity-done')).toBe('/identity-done');
+    // The way back from the payment page that saves a card.
+    expect(safeLinkPath('jiffo://payment-done?reference=jc-1')).toBe('/payment-done');
     expect(safeLinkPath('jiffo://')).toBe('/');
     // Anything else opens the app's start, which sends a signed-out visitor to sign in.
     for (const link of [
@@ -16,6 +18,7 @@ describe('links into the app (docs/security-plan.md, MB5)', () => {
       'jiffo://errand/%2e%2e%2fwallet',
       'jiffo://payout-account',
       'jiffo://identity-done/../withdraw',
+      'jiffo://payment-done/../payment-methods',
       'jiffo://IDENTITY-DONE',
       'https://evil.example/identity-done',
       'javascript:alert(1)',

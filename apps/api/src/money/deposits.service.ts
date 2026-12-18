@@ -205,7 +205,7 @@ export class DepositsService {
     // Asked of the provider that issued the account number, even if admin has switched since.
     const issuer = this.providers.named('payments', deposit.provider);
     if (!issuer) throw new Error(`Deposit ${reference} is with ${deposit.provider}, which is no longer set up`);
-    const status = await issuer.verifyDeposit(reference);
+    const status = await issuer.verifyPayment(reference);
     const { currency } = await this.countries.basics(deposit.countryCode);
     // Not paid yet, or the provider calls the charge abandoned or failed. It stays pending, never failed:
     // a transfer that lands later must still be credited.

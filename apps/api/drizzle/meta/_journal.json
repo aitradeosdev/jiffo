@@ -414,6 +414,13 @@
       "when": 1797574804263,
       "tag": "0058_customers_without_id_check",
       "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1797586115858,
+      "tag": "0059_saved_cards",
+      "breakpoints": true
     }
   ]
 }

@@ -319,6 +319,15 @@ const CountrySettingsObject = z.object({
     /** No deposit limit by default; admin can set one. */
     maxDepositKobo: kobo.nullable().default(null),
     minWithdrawalKobo: kobo.default(10_000),
+    /**
+     * What adding a card costs the customer, paid on the provider's page and given straight back. No less than
+     * the provider takes for a card payment (₦50 at Paystack in Nigeria).
+     */
+    cardCheckKobo: z.number().int().positive().max(100_000).default(5_000),
+    /** Cards a customer can keep at once. */
+    maxSavedCards: z.number().int().min(1).max(20).default(5),
+    /** Cards a customer can try in a day, so adding a card can't be used to test stolen ones in bulk. */
+    cardChecksPerDay: z.number().int().min(1).max(50).default(5),
   }),
   identity: z.object({
     /**
@@ -596,6 +605,9 @@ export const NIGERIA_DEFAULT_SETTINGS: CountrySettings = {
     minDepositKobo: 10_000,
     maxDepositKobo: null,
     minWithdrawalKobo: 10_000,
+    cardCheckKobo: 5_000,
+    maxSavedCards: 5,
+    cardChecksPerDay: 5,
   },
   identity: {
     agentCheck: true,
@@ -629,6 +641,8 @@ export function publicSettings(s: CountrySettings) {
       maxDepositKobo: s.limits.maxDepositKobo,
       minWithdrawalKobo: s.limits.minWithdrawalKobo,
     },
+    /** What adding a card costs (given straight back) and how many a customer can keep, for the app to say. */
+    cards: { checkKobo: s.limits.cardCheckKobo, maxSaved: s.limits.maxSavedCards },
     identity: {
       /** Whether agents check their ID here: the agent app leaves its screens out when not. Customers never do. */
       agentCheck: s.identity.agentCheck,

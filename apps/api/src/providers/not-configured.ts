@@ -51,7 +51,12 @@ export class NotConfiguredStorage implements StorageAdapter {
 export class NotConfiguredPayments implements PaymentsAdapter {
   readonly name = 'none';
   createTransferDeposit = refuse('payments');
-  verifyDeposit = refuse('payments');
+  verifyPayment = refuse('payments');
+  startCardPayment = refuse('payments');
+  refund = refuse('payments');
+  verifyRefund = refuse('payments');
+  listRefunds = refuse('payments');
+  forgetCard = refuse('payments');
   listBanks = refuse('payments');
   resolveAccount = refuse('payments');
   createRecipient = refuse('payments');

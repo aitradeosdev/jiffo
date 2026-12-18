@@ -151,15 +151,15 @@ describe('money', () => {
         .set(person.headers)
         .send({ amountKobo: 200_000 })
         .expect(201);
-      const verify = t.payments.verifyDeposit.bind(t.payments);
-      t.payments.verifyDeposit = async () => {
+      const verify = t.payments.verifyPayment.bind(t.payments);
+      t.payments.verifyPayment = async () => {
         throw new Error('ECONNRESET');
       };
       try {
         const polled = await request(t.http).get(`/v1/wallet/deposits/${res.body.id}`).set(person.headers).expect(200);
         expect(polled.body).toMatchObject({ status: 'pending', accountNumber: res.body.accountNumber });
       } finally {
-        t.payments.verifyDeposit = verify;
+        t.payments.verifyPayment = verify;
       }
     });
 

@@ -9,7 +9,23 @@ export interface TransferDeposit {
   expiresAt: Date;
 }
 
-export interface DepositStatus {
+/**
+ * A card paid with, as the provider describes it once a payment is verified, when the card can be charged
+ * again. The token is what charges it (Paystack's authorization code, Flutterwave's card token): a secret.
+ */
+export interface CardDetails {
+  token: string;
+  /** The same card's mark across payments (Paystack's signature), so one card is saved once. */
+  fingerprint: string;
+  /** Lower case: visa, mastercard, verve and so on. */
+  brand: string;
+  last4: string;
+  expMonth: number;
+  expYear: number;
+  bank: string | null;
+}
+
+export interface PaymentStatus {
   status: 'success' | 'pending' | 'failed';
   /** What actually arrived. Only this is credited. */
   amountKobo: number;
@@ -17,6 +33,20 @@ export interface DepositStatus {
   currency: string;
   senderName: string | null;
   senderBank: string | null;
+  /** The provider's own id for the payment, which some providers' refunds need (Flutterwave's). */
+  providerId: string | null;
+  /** The card paid with, when it can be charged again; null for any other way of paying. */
+  card: CardDetails | null;
+}
+
+/** A refund at the provider: on its way, back with the customer, or refused. */
+export type RefundStatus = 'pending' | 'processed' | 'failed';
+
+/** One refund the provider holds for a payment. */
+export interface ProviderRefund {
+  refundId: string;
+  amountKobo: number;
+  status: RefundStatus;
 }
 
 export type TransferStatus = 'pending' | 'success' | 'failed';
@@ -38,7 +68,9 @@ export interface TransferResult {
 
 /** A verified webhook, reduced to what the core needs. The core always re-checks with the provider. */
 export type PaymentWebhook =
-  | { kind: 'deposit'; eventKey: string; reference: string; raw: Record<string, unknown> }
+  | { kind: 'charge'; eventKey: string; reference: string; raw: Record<string, unknown> }
+  /** News of a refund, under the reference of the payment it gives back. */
+  | { kind: 'refund'; eventKey: string; reference: string; raw: Record<string, unknown> }
   | { kind: 'transfer'; eventKey: string; reference: string; raw: Record<string, unknown> }
   | { kind: 'ignored'; eventKey: string; event: string; raw: Record<string, unknown> };
 
@@ -60,7 +92,31 @@ export interface PaymentsAdapter {
     email: string;
     expiresAt: Date;
   }): Promise<TransferDeposit>;
-  verifyDeposit(reference: string): Promise<DepositStatus>;
+  verifyPayment(reference: string): Promise<PaymentStatus>;
+  /**
+   * A card payment on the provider's own page, which goes to `callbackUrl` once the customer is done. The
+   * card paid with comes back in verifyPayment, to save.
+   */
+  startCardPayment(input: {
+    reference: string;
+    amountKobo: number;
+    email: string;
+    callbackUrl: string;
+  }): Promise<{ checkoutUrl: string }>;
+  /** Gives back all or part of a payment, to wherever it came from. `providerId` from verifyPayment. */
+  refund(input: {
+    reference: string;
+    providerId: string | null;
+    amountKobo: number;
+  }): Promise<{ refundId: string; status: RefundStatus }>;
+  verifyRefund(refundId: string): Promise<{ status: RefundStatus; reason?: string }>;
+  /**
+   * The refunds the provider holds for a payment. Refunds carry no reference of ours, so asking again after a
+   * lost answer could give the money back twice: the refund is looked for here first.
+   */
+  listRefunds(input: { reference: string; providerId: string | null }): Promise<ProviderRefund[]>;
+  /** A saved card removed by its customer: the provider stops it being charged again, where it can. */
+  forgetCard(token: string): Promise<void>;
   listBanks(): Promise<Bank[]>;
   /** The name the bank holds for the account, for the own-name check. */
   /**
@@ -143,8 +199,17 @@ function classify(body: { event?: string; data?: Record<string, unknown> }, rawB
   const raw = body as Record<string, unknown>;
   // Any charge, including one into a customer's own account number from when those were given: a reference no
   // top-up here has is kept for a person once the provider confirms it was paid (WebhooksController).
-  if (body.event === 'charge.success' && reference) return { kind: 'deposit', eventKey, reference, raw };
+  if (body.event === 'charge.success' && reference) return { kind: 'charge', eventKey, reference, raw };
   if (body.event?.startsWith('transfer.') && reference) return { kind: 'transfer', eventKey, reference, raw };
+  if (body.event?.startsWith('refund.')) {
+    // The payment refunded, which is what Jiffo knows a refund by; the refund's own id keys the event.
+    const transaction = data.transaction as { reference?: unknown } | undefined;
+    const paid = data.transaction_reference ?? transaction?.reference;
+    if (paid) {
+      const key = eventKeyOf(body.event, data.id ?? data.refund_reference ?? paid, rawBody);
+      return { kind: 'refund', eventKey: key, reference: String(paid), raw };
+    }
+  }
   return { kind: 'ignored', eventKey, event: body.event ?? 'unknown', raw };
 }
 
@@ -178,6 +243,68 @@ function approvalOf(secret: string, rawBody: Buffer, headers: Record<string, str
 }
 const mapTransfer = (status: string): TransferStatus =>
   status === 'success' ? 'success' : TRANSFER_FAILED.has(status) ? 'failed' : 'pending';
+
+/** What Paystack says about how a payment was made: a card's details, or a transfer's sender. */
+interface PaystackAuthorization {
+  authorization_code?: string;
+  last4?: string;
+  exp_month?: string | number;
+  exp_year?: string | number;
+  channel?: string;
+  card_type?: string;
+  brand?: string;
+  bank?: string | null;
+  reusable?: boolean;
+  signature?: string;
+  sender_name?: string | null;
+  sender_bank?: string | null;
+}
+
+/** The card a payment was made with, when Paystack says it can be charged again. */
+function paystackCard(a: PaystackAuthorization | null | undefined): CardDetails | null {
+  if (!a || a.channel !== 'card' || a.reusable !== true || !a.authorization_code || !a.last4) return null;
+  const expMonth = Number(a.exp_month);
+  const expYear = Number(a.exp_year);
+  if (!Number.isInteger(expMonth) || !Number.isInteger(expYear)) return null;
+  return {
+    token: a.authorization_code,
+    // Paystack's mark for the card itself; without one, the code stands in, so the card is still saved once.
+    fingerprint: a.signature || a.authorization_code,
+    brand: (a.brand || a.card_type || 'card').trim().toLowerCase(),
+    last4: a.last4,
+    expMonth,
+    expYear,
+    bank: a.bank?.trim() || null,
+  };
+}
+
+/** Pending and processing are both on their way; so is anything new Paystack says (needs-attention, say). */
+const paystackRefund = (status: string): RefundStatus =>
+  status === 'processed' ? 'processed' : status === 'failed' ? 'failed' : 'pending';
+
+interface PaystackRefundItem {
+  id: number | string;
+  amount: number;
+  status: string;
+  /** Paystack's id for the payment refunded, or the payment itself. */
+  transaction?: number | string | { id?: number | string; reference?: string } | null;
+}
+
+/** Whether a listed refund gives back this payment, so another payment's refund is never taken for its own. */
+function refundsPayment(
+  transaction: PaystackRefundItem['transaction'],
+  payment: { reference: string; providerId: string | null },
+) {
+  if (transaction === null || transaction === undefined) return false;
+  if (typeof transaction === 'object') {
+    return (
+      transaction.reference === payment.reference ||
+      (!!payment.providerId && String(transaction.id) === payment.providerId)
+    );
+  }
+  // Without the payment's own id to compare, the list asked for by its reference is taken as it is.
+  return !payment.providerId || String(transaction) === payment.providerId;
+}
 
 interface PaystackEnvelope<T> {
   status: boolean;
@@ -231,20 +358,18 @@ export class PaystackPaymentsAdapter implements PaymentsAdapter {
     };
   }
 
-  async verifyDeposit(reference: string): Promise<DepositStatus> {
+  async verifyPayment(reference: string): Promise<PaymentStatus> {
     const data = await this.call<{
+      id?: number | string;
       status: string;
       amount: number;
       fees: number | null;
       currency: string;
-      authorization?: { sender_name?: string | null; sender_bank?: string | null } | null;
+      authorization?: PaystackAuthorization | null;
     }>('GET', `/transaction/verify/${encodeURIComponent(reference)}`);
+    // Abandoned is Paystack's word for a checkout nobody has paid yet, which can still be paid: pending.
     const status =
-      data.status === 'success'
-        ? 'success'
-        : ['failed', 'abandoned', 'reversed'].includes(data.status)
-          ? 'failed'
-          : 'pending';
+      data.status === 'success' ? 'success' : ['failed', 'reversed'].includes(data.status) ? 'failed' : 'pending';
     return {
       status,
       amountKobo: data.amount,
@@ -252,7 +377,49 @@ export class PaystackPaymentsAdapter implements PaymentsAdapter {
       currency: data.currency,
       senderName: data.authorization?.sender_name ?? null,
       senderBank: data.authorization?.sender_bank ?? null,
+      providerId: data.id === undefined || data.id === null ? null : String(data.id),
+      card: paystackCard(data.authorization),
     };
+  }
+
+  async startCardPayment(input: { reference: string; amountKobo: number; email: string; callbackUrl: string }) {
+    const data = await this.call<{ authorization_url: string }>('POST', '/transaction/initialize', {
+      email: input.email,
+      amount: input.amountKobo,
+      reference: input.reference,
+      callback_url: input.callbackUrl,
+      channels: ['card'],
+    });
+    return { checkoutUrl: data.authorization_url };
+  }
+
+  /** Paystack refunds by our reference; it doesn't need its own id for the payment. */
+  async refund(input: { reference: string; providerId?: string | null; amountKobo: number }) {
+    const data = await this.call<{ id: number | string; status: string }>('POST', '/refund', {
+      transaction: input.reference,
+      amount: input.amountKobo,
+    });
+    return { refundId: String(data.id), status: paystackRefund(data.status) };
+  }
+
+  async verifyRefund(refundId: string) {
+    const data = await this.call<{ status: string }>('GET', `/refund/${encodeURIComponent(refundId)}`);
+    return { status: paystackRefund(data.status), reason: data.status };
+  }
+
+  /** Listed by the payment's reference; each refund names the payment it gives back, which is checked too. */
+  async listRefunds(input: { reference: string; providerId: string | null }) {
+    const data = await this.call<PaystackRefundItem[]>(
+      'GET',
+      `/refund?reference=${encodeURIComponent(input.reference)}&perPage=100`,
+    );
+    return (data ?? [])
+      .filter((r) => refundsPayment(r.transaction, input))
+      .map((r) => ({ refundId: String(r.id), amountKobo: Number(r.amount), status: paystackRefund(r.status) }));
+  }
+
+  async forgetCard(token: string) {
+    await this.call('POST', '/customer/deactivate_authorization', { authorization_code: token });
   }
 
   async listBanks() {
@@ -355,10 +522,30 @@ export class PaystackError extends PaymentsProviderError {
  */
 export class FakePaymentsAdapter implements PaymentsAdapter {
   readonly name = 'fake';
+  /** Every payment it was asked to take, by reference: transfers to account numbers and card payments. */
   readonly deposits = new Map<
     string,
-    { amountKobo: number; status: DepositStatus['status']; paidKobo: number; senderName: string | null }
+    {
+      amountKobo: number;
+      status: PaymentStatus['status'];
+      paidKobo: number;
+      senderName: string | null;
+      card?: CardDetails | null;
+      refundedKobo?: number;
+    }
   >();
+  readonly refunds = new Map<string, { reference: string; amountKobo: number; status: RefundStatus }>();
+  /** The status the next refund call answers with. */
+  nextRefundStatus: RefundStatus = 'pending';
+  /** When set, the next refund call is refused outright with this message. */
+  rejectNextRefund: string | null = null;
+  /** When set, the next refund call doesn't reach the fake bank at all, as when the provider is down. */
+  unreachableNextRefund = false;
+  /** The next refund is made, but its answer is lost on the way back, as a dropped connection would. */
+  loseNextRefundAnswer = false;
+  /** Saved cards' tokens whose customers removed them. */
+  readonly forgotten: string[] = [];
+  private cards = 0;
   readonly transfers = new Map<string, { amountKobo: number; recipientCode: string; status: TransferStatus }>();
   /** Account names the fake bank knows, by "bankCode:accountNumber". */
   readonly accounts = new Map<string, string>();
@@ -420,7 +607,7 @@ export class FakePaymentsAdapter implements PaymentsAdapter {
     return Math.min(Math.floor((amount * this.feeBps) / 10_000), 200_000);
   }
 
-  async verifyDeposit(reference: string): Promise<DepositStatus> {
+  async verifyPayment(reference: string): Promise<PaymentStatus> {
     const d = this.deposits.get(reference);
     if (!d) throw new PaystackError(404, 'Transaction reference not found');
     return {
@@ -430,7 +617,123 @@ export class FakePaymentsAdapter implements PaymentsAdapter {
       currency: 'NGN',
       senderName: d.senderName,
       senderBank: d.senderName ? 'Test Bank' : null,
+      providerId: d.status === 'success' ? `FAKE_${reference}` : null,
+      card: d.status === 'success' ? (d.card ?? null) : null,
     };
+  }
+
+  /**
+   * The fake checkout. With auto-pay on (development), the card is taken at once and the checkout is our own
+   * page coming back, so adding a card can be tried end to end; otherwise a test pays it with payCard().
+   */
+  async startCardPayment(input: { reference: string; amountKobo: number; callbackUrl: string }) {
+    this.deposits.set(input.reference, {
+      amountKobo: input.amountKobo,
+      status: 'pending',
+      paidKobo: 0,
+      senderName: null,
+    });
+    if (this.autoPayAfterMs > 0) {
+      this.payCard(input.reference);
+      const back = new URL(input.callbackUrl);
+      back.searchParams.set('reference', input.reference);
+      return { checkoutUrl: back.toString() };
+    }
+    return { checkoutUrl: `https://checkout.fake.test/${input.reference}` };
+  }
+
+  /** The customer pays on the checkout with a card. Returns the signed webhook to post to the API. */
+  payCard(reference: string, card: Partial<CardDetails> & { reusable?: boolean } = {}) {
+    const payment = this.deposits.get(reference);
+    if (!payment) throw new Error(`No fake payment ${reference}`);
+    const { reusable = true, ...given } = card;
+    const details: CardDetails = {
+      token: `AUTH_fake_${++this.cards}`,
+      brand: 'visa',
+      last4: '4081',
+      expMonth: 12,
+      expYear: 2030,
+      bank: 'Test Bank',
+      ...given,
+      fingerprint: given.fingerprint ?? `SIG_${given.last4 ?? '4081'}_${given.expMonth ?? 12}_${given.expYear ?? 2030}`,
+    };
+    payment.status = 'success';
+    payment.paidKobo = payment.amountKobo;
+    payment.card = reusable ? details : null;
+    this.providerBalanceKobo += payment.paidKobo - this.fee(payment.paidKobo);
+    return this.webhook('charge.success', { id: Math.floor(Math.random() * 1e9), reference });
+  }
+
+  /** The card is declined, or the customer gives up on the checkout. */
+  failCard(reference: string) {
+    const payment = this.deposits.get(reference);
+    if (!payment) throw new Error(`No fake payment ${reference}`);
+    payment.status = 'failed';
+  }
+
+  async refund(input: { reference: string; providerId?: string | null; amountKobo: number }) {
+    if (this.unreachableNextRefund) {
+      this.unreachableNextRefund = false;
+      throw unavailable('payments_unavailable', 'Payments are not reachable right now. Try again shortly.');
+    }
+    if (this.rejectNextRefund) {
+      const message = this.rejectNextRefund;
+      this.rejectNextRefund = null;
+      throw new PaystackError(400, message);
+    }
+    const payment = this.deposits.get(input.reference);
+    if (!payment || payment.status !== 'success') throw new PaystackError(404, 'Transaction not found');
+    const left = payment.paidKobo - (payment.refundedKobo ?? 0);
+    if (input.amountKobo > left) {
+      throw new PaystackError(400, 'Refund amount cannot be more than the transaction amount');
+    }
+    const refundId = `RF_${this.refunds.size + 1}_${input.reference}`;
+    const status = this.nextRefundStatus;
+    this.refunds.set(refundId, { reference: input.reference, amountKobo: input.amountKobo, status });
+    // Taken from the balance as soon as the provider accepts it, as real providers do; a refused one isn't.
+    if (status !== 'failed') {
+      payment.refundedKobo = (payment.refundedKobo ?? 0) + input.amountKobo;
+      this.providerBalanceKobo -= input.amountKobo;
+    }
+    if (this.loseNextRefundAnswer) {
+      this.loseNextRefundAnswer = false;
+      throw unavailable('payments_unavailable', 'Payments are not reachable right now. Try again shortly.');
+    }
+    return { refundId, status };
+  }
+
+  async listRefunds(input: { reference: string }) {
+    return [...this.refunds]
+      .filter(([, r]) => r.reference === input.reference)
+      .map(([refundId, r]) => ({ refundId, amountKobo: r.amountKobo, status: r.status }));
+  }
+
+  /** The bank finishes (or bounces) a refund. Returns the signed webhook. */
+  settleRefund(refundId: string, status: 'processed' | 'failed') {
+    const refund = this.refunds.get(refundId);
+    if (!refund) throw new Error(`No fake refund ${refundId}`);
+    // A refund that bounces is put back in the balance, and the payment can be refunded again.
+    if (status === 'failed' && refund.status !== 'failed') {
+      this.providerBalanceKobo += refund.amountKobo;
+      const payment = this.deposits.get(refund.reference);
+      if (payment) payment.refundedKobo = (payment.refundedKobo ?? 0) - refund.amountKobo;
+    }
+    refund.status = status;
+    return this.webhook(`refund.${status}`, {
+      id: Math.floor(Math.random() * 1e9),
+      status,
+      transaction_reference: refund.reference,
+    });
+  }
+
+  async verifyRefund(refundId: string) {
+    const refund = this.refunds.get(refundId);
+    if (!refund) throw new PaystackError(404, 'Refund not found');
+    return { status: refund.status, reason: refund.status };
+  }
+
+  async forgetCard(token: string) {
+    this.forgotten.push(token);
   }
 
   async listBanks() {
@@ -568,6 +871,45 @@ export function parseFlutterwaveDate(text: string | undefined): Date | null {
   return Number.isNaN(zoned.getTime()) ? null : zoned;
 }
 
+interface FlutterwaveCard {
+  first_6digits?: string;
+  last_4digits?: string;
+  type?: string;
+  token?: string;
+  /** MM/YY */
+  expiry?: string;
+}
+
+/**
+ * The card a Flutterwave payment was made with, when it has a token to charge it by. Flutterwave gives no mark
+ * for the card itself, so its first six and last four digits and its expiry stand in, hashed.
+ */
+function flutterwaveCard(c: FlutterwaveCard | null | undefined): CardDetails | null {
+  const expiry = /^(\d{1,2})\/(\d{2})$/.exec(c?.expiry ?? '');
+  if (!c?.token || !c.last_4digits || !expiry) return null;
+  const mark = `${c.first_6digits ?? ''}:${c.last_4digits}:${c.expiry}`;
+  return {
+    token: c.token,
+    fingerprint: createHash('sha256').update(mark).digest('hex').slice(0, 32),
+    brand: (c.type || 'card').trim().toLowerCase(),
+    last4: c.last_4digits,
+    expMonth: Number(expiry[1]),
+    expYear: 2000 + Number(expiry[2]),
+    bank: null,
+  };
+}
+
+/**
+ * Completed (with or without a suffix, as in Flutterwave's own completed-mpgs) is back with the customer;
+ * anything on its way (pending-bank-transfer, say) is pending.
+ */
+const flutterwaveRefund = (status: string): RefundStatus =>
+  status.startsWith('completed') || status === 'successful'
+    ? 'processed'
+    : status === 'failed' || status === 'declined'
+      ? 'failed'
+      : 'pending';
+
 /** How long a one-time Flutterwave account lasts when its expiry can't be read. */
 const FLW_ACCOUNT_MINUTES = 60;
 
@@ -624,12 +966,15 @@ export class FlutterwavePaymentsAdapter implements PaymentsAdapter {
     };
   }
 
-  async verifyDeposit(reference: string): Promise<DepositStatus> {
+  async verifyPayment(reference: string): Promise<PaymentStatus> {
     let data: {
+      id?: number | string;
       status: string;
       amount: number;
       app_fee?: number | null;
       currency: string;
+      payment_type?: string;
+      card?: FlutterwaveCard | null;
       meta?: { originatorname?: string; bankname?: string } | null;
     };
     try {
@@ -637,7 +982,16 @@ export class FlutterwavePaymentsAdapter implements PaymentsAdapter {
     } catch (error) {
       // Flutterwave has no payment under this reference yet: still waiting. Any other refusal is an error.
       if (error instanceof FlutterwaveError && /no transaction/i.test(error.message)) {
-        return { status: 'pending', amountKobo: 0, feesKobo: 0, currency: 'NGN', senderName: null, senderBank: null };
+        return {
+          status: 'pending',
+          amountKobo: 0,
+          feesKobo: 0,
+          currency: 'NGN',
+          senderName: null,
+          senderBank: null,
+          providerId: null,
+          card: null,
+        };
       }
       throw error;
     }
@@ -649,8 +1003,68 @@ export class FlutterwavePaymentsAdapter implements PaymentsAdapter {
       currency: data.currency,
       senderName: data.meta?.originatorname ?? null,
       senderBank: data.meta?.bankname ?? null,
+      providerId: data.id === undefined || data.id === null ? null : String(data.id),
+      card: data.payment_type === 'card' ? flutterwaveCard(data.card) : null,
     };
   }
+
+  async startCardPayment(input: { reference: string; amountKobo: number; email: string; callbackUrl: string }) {
+    const data = await this.call<{ link: string }>('POST', '/v3/payments', {
+      tx_ref: input.reference,
+      amount: toNaira(input.amountKobo),
+      currency: 'NGN',
+      redirect_url: input.callbackUrl,
+      payment_options: 'card',
+      customer: { email: input.email },
+      customizations: { title: this.businessName },
+    });
+    return { checkoutUrl: data.link };
+  }
+
+  /** Flutterwave refunds a payment by its own id for it, which verifyPayment gives. */
+  async refund(input: { reference: string; providerId: string | null; amountKobo: number }) {
+    if (!input.providerId) throw new Error(`Flutterwave needs its own id for payment ${input.reference} to refund it`);
+    const data = await this.call<{ id: number | string; status: string }>(
+      'POST',
+      `/v3/transactions/${encodeURIComponent(input.providerId)}/refund`,
+      { amount: toNaira(input.amountKobo) },
+    );
+    return { refundId: String(data.id), status: flutterwaveRefund(data.status) };
+  }
+
+  async verifyRefund(refundId: string) {
+    const data = await this.call<{ status: string }>('GET', `/v3/refunds/${encodeURIComponent(refundId)}`);
+    return { status: flutterwaveRefund(data.status), reason: data.status };
+  }
+
+  /** Listed by Flutterwave's own id for the payment, the only way it files them. */
+  async listRefunds(input: { reference: string; providerId: string | null }) {
+    if (!input.providerId) {
+      throw new Error(`Flutterwave needs its own id for payment ${input.reference} to list its refunds`);
+    }
+    const data = await this.call<
+      Array<{
+        id: number | string;
+        amount_refunded: number | string;
+        status: string;
+        transaction_id?: number | string;
+        tx_id?: number | string;
+      }>
+    >('GET', `/v3/refunds?id=${encodeURIComponent(input.providerId)}`);
+    // The list names the payment transaction_id, the refund call tx_id: either is read. Should the lookup
+    // miss one all the same, asking again is refused (nothing is given back twice past the payment's amount),
+    // and a person is asked to check.
+    return (data ?? [])
+      .filter((r) => String(r.transaction_id ?? r.tx_id) === input.providerId)
+      .map((r) => ({
+        refundId: String(r.id),
+        amountKobo: toKobo(r.amount_refunded),
+        status: flutterwaveRefund(r.status),
+      }));
+  }
+
+  /** Flutterwave has no call to stop a card token: once it is forgotten here, nothing charges it. */
+  async forgetCard(_token: string) {}
 
   async listBanks() {
     const data = await this.call<Array<{ code: string; name: string }>>('GET', '/v3/banks/NG');
@@ -731,7 +1145,7 @@ export class FlutterwavePaymentsAdapter implements PaymentsAdapter {
     const raw = body as Record<string, unknown>;
     const eventKey = eventKeyOf(body.event, data.id ?? data.tx_ref ?? data.reference, rawBody);
     if (body.event === 'charge.completed' && data.tx_ref) {
-      return { kind: 'deposit', eventKey, reference: String(data.tx_ref), raw };
+      return { kind: 'charge', eventKey, reference: String(data.tx_ref), raw };
     }
     if (body.event === 'transfer.completed' && data.reference) {
       return { kind: 'transfer', eventKey, reference: String(data.reference), raw };

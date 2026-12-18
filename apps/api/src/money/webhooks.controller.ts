@@ -13,6 +13,8 @@ import { DepositsService } from './deposits.service';
 import { AlertsService } from '../alerts/alerts.service';
 import { APP_CONFIG, type AppConfig } from '../config/app-config';
 import { PayoutsService } from './payouts.service';
+import { PaymentsService } from './payments.service';
+import { RefundsService } from './refunds.service';
 
 /**
  * Payment provider webhooks. The signature is checked on the raw body, every event is stored, a repeat
@@ -29,6 +31,8 @@ export class WebhooksController {
     private readonly providers: ProvidersService,
     private readonly deposits: DepositsService,
     private readonly payouts: PayoutsService,
+    private readonly customerPayments: PaymentsService,
+    private readonly refunds: RefundsService,
     private readonly alerts: AlertsService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
@@ -92,13 +96,8 @@ export class WebhooksController {
     if (stored?.processedAt) return { received: true, duplicate: true };
 
     try {
-      if (event.kind === 'deposit') {
-        const deposit = await this.deposits.sync(event.reference);
-        if (!deposit) await this.unknownDeposit(provider, payments, event);
-        // Told it was paid, but the provider's API doesn't show it yet: answered as not done, so the
-        // provider delivers the webhook again later instead of it being kept as handled.
-        if (deposit?.status === 'pending') throw new Error(`Deposit ${event.reference} not visible as paid yet`);
-      }
+      if (event.kind === 'charge') await this.charged(provider, payments, event);
+      if (event.kind === 'refund') await this.refunds.syncPayment(event.reference);
       if (event.kind === 'transfer') await this.payouts.sync(event.reference);
     } catch (error) {
       const message = (error as Error).message;
@@ -115,6 +114,24 @@ export class WebhooksController {
   }
 
   /**
+   * News of a payment: one made on a checkout (a card check), else a top-up of before. Told it was paid but the
+   * provider's API doesn't show it yet, this throws, so the provider delivers the webhook again later instead
+   * of it being kept as handled.
+   */
+  private async charged(provider: string, payments: PaymentsAdapter, event: { reference: string; eventKey: string }) {
+    const payment = await this.customerPayments.sync(event.reference);
+    if (payment) {
+      if (payment.payment.status !== 'succeeded' && payment.seen === 'pending') {
+        throw new Error(`Payment ${event.reference} not visible as paid yet`);
+      }
+      return;
+    }
+    const deposit = await this.deposits.sync(event.reference);
+    if (!deposit) await this.unknownDeposit(provider, payments, event);
+    if (deposit?.status === 'pending') throw new Error(`Deposit ${event.reference} not visible as paid yet`);
+  }
+
+  /**
    * A payment under a reference no top-up here has, such as a transfer into an own account number given out
    * before those were withdrawn: money with no customer. Once the provider confirms it was paid, finance is
    * alerted to find whose it is; nothing is credited. While it can't be confirmed either way (the provider
@@ -126,7 +143,7 @@ export class WebhooksController {
     payments: PaymentsAdapter,
     event: { reference: string; eventKey: string },
   ) {
-    const paid = await payments.verifyDeposit(event.reference).catch((error: unknown) => {
+    const paid = await payments.verifyPayment(event.reference).catch((error: unknown) => {
       if (error instanceof PaymentsProviderError && (error.status === 404 || /not found/i.test(error.message))) {
         return null;
       }

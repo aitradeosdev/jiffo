@@ -87,6 +87,32 @@ describe('country settings', () => {
     expect(parsed.timers.depositAccountMinutes).toBe(30);
   });
 
+  it('reads settings saved before saved cards existed', () => {
+    const old = structuredClone(NIGERIA_DEFAULT_SETTINGS) as {
+      limits: Partial<typeof NIGERIA_DEFAULT_SETTINGS.limits>;
+    };
+    delete old.limits.cardCheckKobo;
+    delete old.limits.maxSavedCards;
+    delete old.limits.cardChecksPerDay;
+    const parsed = CountrySettingsSchema.parse(old);
+    expect(parsed.limits).toMatchObject({ cardCheckKobo: 5_000, maxSavedCards: 5, cardChecksPerDay: 5 });
+  });
+
+  it('keeps the card check small and the card limits sensible', () => {
+    const withLimits = (limits: Partial<typeof NIGERIA_DEFAULT_SETTINGS.limits>) =>
+      CountrySettingsSchema.safeParse({
+        ...NIGERIA_DEFAULT_SETTINGS,
+        limits: { ...NIGERIA_DEFAULT_SETTINGS.limits, ...limits },
+      }).success;
+    expect(withLimits({ cardCheckKobo: 0 })).toBe(false);
+    expect(withLimits({ cardCheckKobo: 100_001 })).toBe(false);
+    expect(withLimits({ cardCheckKobo: 100_000 })).toBe(true);
+    expect(withLimits({ maxSavedCards: 0 })).toBe(false);
+    expect(withLimits({ maxSavedCards: 21 })).toBe(false);
+    expect(withLimits({ cardChecksPerDay: 0 })).toBe(false);
+    expect(withLimits({ cardChecksPerDay: 51 })).toBe(false);
+  });
+
   it('accepts the Nigerian defaults', () => {
     expect(CountrySettingsSchema.parse(NIGERIA_DEFAULT_SETTINGS)).toEqual(NIGERIA_DEFAULT_SETTINGS);
   });
@@ -103,6 +129,8 @@ describe('country settings', () => {
     expect(pub.identity).not.toHaveProperty('provider');
     expect(pub.fees).not.toHaveProperty('commissionBps');
     expect(pub.wallet).toEqual({ minDepositKobo: 10_000, maxDepositKobo: null, minWithdrawalKobo: 10_000 });
+    // What adding a card costs and how many a customer can keep, for the app to say; not the daily try limit.
+    expect(pub.cards).toEqual({ checkKobo: 5_000, maxSaved: 5 });
     // Whether urgent errands are offered one agent at a time, so the customer's app says how it's matched.
     expect(pub.matching).toEqual({ boardRadiusKm: 10, offers: true });
   });

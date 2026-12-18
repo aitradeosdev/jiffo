@@ -134,6 +134,8 @@ const EnvSchema = z
     PAYOUT_RETRY_CRON: z.string().default('*/5 * * * *'),
     /** How often the money held at the payments provider is checked against the low-balance alert. */
     BALANCE_CHECK_CRON: z.string().default('*/15 * * * *'),
+    /** Closes checkouts nobody paid, sends refunds still waiting and asks after ones whose news hasn't come. */
+    PAYMENTS_RETRY_CRON: z.string().default('*/5 * * * *'),
     /** Errand timers (item lock, auto-release, unreachable, urgent expiry). memory is for tests only. */
     TIMER_PROVIDER: z.enum(['bullmq', 'memory']).default('bullmq'),
     REDIS_URL: z.string().url().default('redis://localhost:6379'),

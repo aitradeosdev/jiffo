@@ -30,6 +30,8 @@ const PUBLIC = new Set([
   'POST /v1/admin/auth/invite/check',
   'POST /v1/admin/auth/invite/accept',
   'GET /v1/identity/done',
+  // Where the payment provider's checkout sends the browser back: it only points it at the app (cards.e2e).
+  'GET /v1/payments/return',
   'POST /v1/webhooks/{provider}',
   'POST /v1/webhooks/{provider}/transfer-approval',
   'POST /v1/webhooks/identity/{provider}',

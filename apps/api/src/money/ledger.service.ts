@@ -11,11 +11,13 @@ const CREDIT_NORMAL: ReadonlySet<LedgerAccountType> = new Set([
   'fee_escrow',
   'item_escrow',
   'payouts_in_transit',
+  'refunds_in_transit',
   'platform_revenue',
 ]);
 /** Accounts that are allowed below zero. Cash can briefly read negative between a payout and the deposit that funds it. */
 const PLATFORM: ReadonlySet<LedgerAccountType> = new Set([
   'payouts_in_transit',
+  'refunds_in_transit',
   'platform_revenue',
   'provider_cash',
   'provider_fees',
