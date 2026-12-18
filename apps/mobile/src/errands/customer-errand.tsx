@@ -16,7 +16,7 @@ import { useErrand, useHandoffPin } from './use-errand';
  */
 export function CustomerErrand({ id }: { id: string }) {
   const state = useErrand(id);
-  const { errand, error, reload, setData, can, act, busy, actionError, shortKobo, declined, payWithCard } = state;
+  const { errand, error, reload, setData, can, act, busy, actionError, declined, payWithCard } = state;
   // Asked over any of its screens when a step needs money there is no card to charge for: how to pay it.
   const asking = (screen: ReactNode) => (
     <>
@@ -44,7 +44,6 @@ export function CustomerErrand({ id }: { id: string }) {
         cancelling={busy === 'cancel'}
         onRaise={can('raise_fee') ? (amountKobo) => act('raise_fee', { amountKobo }) : undefined}
         raising={busy === 'raise_fee'}
-        shortKobo={shortKobo}
         error={actionError}
       />,
     );

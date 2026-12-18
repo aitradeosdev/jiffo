@@ -28,6 +28,13 @@ export function customerStage(e: ErrandView): Stage {
   const step = stepOf(e.status);
   const yourTurn = { label: 'Your turn', tone: 'urgent' as const };
   const byCard = e.payWith === 'card';
+  // Paid before it went out to agents, so given back if none takes it.
+  const byBank = e.payWith === 'transfer' || e.payWith === 'ussd';
+  const back = byCard
+    ? 'Anything charged goes back to your card'
+    : byBank
+      ? 'Anything paid goes back to the account you paid from'
+      : null;
   switch (e.status) {
     case 'accepted':
       return e.pendingOfferKobo !== null
@@ -108,7 +115,7 @@ export function customerStage(e: ErrandView): Stage {
         step,
         chip: { label: 'Cancelled', tone: 'neutral' },
         big: 'Errand cancelled',
-        sub: byCard ? 'Anything charged goes back to your card' : 'Anything held went back to your wallet',
+        sub: back ?? 'Anything held went back to your wallet',
         doing: 'Cancelled',
       };
     case 'expired':
@@ -116,7 +123,7 @@ export function customerStage(e: ErrandView): Stage {
         step,
         chip: { label: 'Expired', tone: 'neutral' },
         big: 'No agent found',
-        sub: byCard ? 'Anything charged goes back to your card' : 'Nothing was held',
+        sub: back ?? 'Nothing was held',
         doing: 'No agent took it',
       };
     case 'requested':
@@ -124,15 +131,20 @@ export function customerStage(e: ErrandView): Stage {
         step,
         chip: { label: 'Matching', tone: 'neutral' },
         big: 'Finding your agent',
-        sub: byCard ? 'Nothing is charged until an agent accepts' : 'Nothing is held until an agent accepts',
+        sub: byCard
+          ? 'Nothing is charged until an agent accepts'
+          : byBank
+            ? 'Paid. Given back if no agent takes it'
+            : 'Nothing is held until an agent accepts',
         doing: 'Looking for an agent',
       };
     case 'awaiting_payment':
       return {
         step,
         chip: yourTurn,
-        big: 'Payment needed',
-        sub: 'Pay to send it to agents again',
+        // Paid from the bank, it goes out once paid; by card, it went out and its card failed as an agent accepted.
+        big: byBank ? 'Pay to send it' : 'Payment needed',
+        sub: byBank ? 'Agents see it once your payment is in' : 'Pay to send it to agents again',
         doing: 'Waiting for your payment',
       };
   }
