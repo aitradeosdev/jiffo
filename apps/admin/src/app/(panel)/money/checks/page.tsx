@@ -38,7 +38,7 @@ const ALERT_KINDS: Record<string, string> = {
   payout_unclear: 'Withdrawal in an unclear state',
   transfer_otp_on: 'Transfer OTP is on',
   revenue_negative: 'Revenue below zero',
-  deposit_unknown: 'Payment for an unknown top-up',
+  deposit_unknown: 'Payment that matches nothing here',
   refund_failed: 'Refund refused by the provider',
   refund_unclear: 'Refund in an unclear state',
   refund_slow: 'Refund taking too long',

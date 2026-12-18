@@ -7,7 +7,16 @@ import { agentPresence } from '../src/db/schema';
 import { AgentLocations } from '../src/matching/agent-locations';
 import { MatchingRedis } from '../src/matching/matching-redis';
 import { CandidatesService } from '../src/matching/candidates.service';
-import { adminAs, approved, createErrand, createTestApp, fund, signIn, type Person, type TestApp } from './helpers';
+import {
+  adminAs,
+  approved,
+  createErrand,
+  createTestApp,
+  savedCard,
+  signIn,
+  type Person,
+  type TestApp,
+} from './helpers';
 
 /** Epe and Badagry, far from the other tests' agents around Lekki. */
 const EPE = { lat: 6.5841, lng: 3.9834 };
@@ -36,7 +45,7 @@ describe('candidates for an errand', () => {
     owner = await adminAs(t, 'owner');
     original = (await request(t.http).get('/v1/admin/settings?country=NG').set(owner.headers).expect(200)).body;
     customer = await signIn(t, 'customer');
-    await fund(t, customer, 50_000_000);
+    await savedCard(t, customer);
     candidates = t.app.get(CandidatesService);
     await matching(DEFAULT_MATCHING_SETTINGS);
   });

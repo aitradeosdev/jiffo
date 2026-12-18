@@ -4,7 +4,16 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { DEFAULT_MATCHING_SETTINGS } from '@jiffo/shared';
 import { agentPresence, errandOffers, errands } from '../src/db/schema';
 import { AgentLocations } from '../src/matching/agent-locations';
-import { adminAs, approved, createErrand, createTestApp, fund, signIn, type Person, type TestApp } from './helpers';
+import {
+  adminAs,
+  approved,
+  createErrand,
+  createTestApp,
+  savedCard,
+  signIn,
+  type Person,
+  type TestApp,
+} from './helpers';
 
 /** Sangotedo, away from the other tests' agents. */
 const SANGOTEDO = { lat: 6.47, lng: 3.63 };
@@ -40,7 +49,7 @@ describe('the acceptance rate', () => {
     original = (await request(t.http).get('/v1/admin/settings?country=NG').set(owner.headers).expect(200)).body;
     await matching(DEFAULT_MATCHING_SETTINGS);
     customer = await signIn(t, 'customer');
-    await fund(t, customer, 100_000_000);
+    await savedCard(t, customer);
   });
   afterAll(async () => {
     await matching(original.settings.matching);

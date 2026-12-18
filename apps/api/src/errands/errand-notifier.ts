@@ -362,9 +362,10 @@ export class ErrandNotifier {
         .from(errands)
         .where(eq(errands.id, errandId));
       if (!errand) return;
+      // Only an errand paid from a wallet of before: customers have no wallet to add money to now.
       await this.push.notifyUser(errand.customerId, 'customer', {
-        title: 'Top up to get your agent',
-        body: 'An agent wants to take your errand, but your wallet is short. Top up and they can accept.',
+        title: "Your wallet can't pay for your errand",
+        body: 'An agent wants to take it, but your wallet is short. Cancel it and send it again with a card or transfer.',
         data: { type: 'wallet.low', errandId },
       });
     } catch (error) {

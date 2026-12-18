@@ -2,14 +2,14 @@ import { eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { adminAudit } from '../src/db/schema';
-import { WalletService } from '../src/money/wallet.service';
 import {
   act,
   adminAs,
   balanceOf,
   createErrand,
   createTestApp,
-  fund,
+  moneyProbes,
+  savedCard,
   photo,
   signIn,
   type Person,
@@ -29,7 +29,7 @@ describe('admin errands and disputes', () => {
     t = await createTestApp();
     customer = await signIn(t, 'customer');
     agent = await signIn(t, 'agent');
-    await fund(t, customer, 20_000_000);
+    await savedCard(t, customer);
     ops = await adminAs(t, 'operations');
     support = await adminAs(t, 'support');
   });
@@ -39,7 +39,7 @@ describe('admin errands and disputes', () => {
     (await request(t.http).get(`/v1/admin/errands/${id}`).set(who.headers).expect(200)).body;
   const settle = (id: string, body: Record<string, unknown>, who: Admin = ops) =>
     request(t.http).post(`/v1/admin/errands/${id}/actions`).set(who.headers).send(body);
-  const trialBalance = () => t.app.get(WalletService).trialBalance();
+  const { trialBalance, paymentsFor, refundsFor, paidFor, heldFor } = moneyProbes(() => t);
 
   /** An errand the customer disputed after the agent started it. */
   async function disputed(overrides: Record<string, unknown> = {}) {
@@ -114,7 +114,8 @@ describe('admin errands and disputes', () => {
     expect(d.photos).toEqual([expect.objectContaining({ purpose: 'receipt', from: 'agent' })]);
     expect(d.chat.some((m: { body: string }) => m.body.startsWith('Item amount sent'))).toBe(true);
     expect(d.money.heldFeeKobo).toBe(d.errand.feeKobo + d.errand.serviceFeeKobo);
-    expect(d.money.journal.map((j: { kind: string }) => j.kind)).toEqual(['fee_lock']);
+    // The card paid toward it as an agent accepted, and that money went into the fee escrow.
+    expect(d.money.journal.map((j: { kind: string }) => j.kind)).toEqual(['card_payment', 'fee_lock']);
     expect(d.actions).toEqual(['admin_intervene']);
     await request(t.http).get('/v1/admin/errands/not-a-uuid').set(support.headers).expect(404);
   });
@@ -184,15 +185,17 @@ describe('admin errands and disputes', () => {
     expect(await trialBalance()).toBe(0);
   });
 
-  it('settles a dispute as cancelled, returning everything held', async () => {
-    const start = (await balanceOf(t, customer)).balanceKobo;
+  it('settles a dispute as cancelled, giving back everything held', async () => {
     const errand = await disputed();
     const d = await detail(errand.id);
-    expect((await balanceOf(t, customer)).balanceKobo).toBe(start - d.money.heldFeeKobo);
+    expect(await refundsFor(errand.id)).toEqual([]);
     await settle(errand.id, { event: 'resolve_cancel', version: d.errand.version, note: 'Agent never left' }).expect(
       200,
     );
-    expect((await balanceOf(t, customer)).balanceKobo).toBe(start);
+    // All of it goes back to the card that paid it.
+    expect((await refundsFor(errand.id)).map((r) => r.amountKobo)).toEqual([d.money.heldFeeKobo]);
+    expect(await heldFor(errand.id)).toEqual({ feeKobo: 0, itemsKobo: 0 });
+    expect(await paidFor(errand.id)).toBe(0);
     expect(await trialBalance()).toBe(0);
   });
 
@@ -236,20 +239,21 @@ describe('admin errands and disputes', () => {
       409,
     );
 
-    const customerBefore = (await balanceOf(t, customer)).balanceKobo;
     const agentBefore = await balanceOf(t, agent);
     const split = { agentKobo: 150_000, jiffoKobo: 20_000, itemsToAgentKobo: 0, chargeCustomerKobo: 900_000 };
     await settle(errand.id, { ...base, split }).expect(200);
 
-    const refund = fee - split.agentKobo - split.jiffoKobo;
-    expect((await balanceOf(t, customer)).balanceKobo - customerBefore).toBe(refund - 900_000);
+    // The fee left over for the customer comes off what their card is charged for the items.
+    const leftOver = fee - split.agentKobo - split.jiffoKobo;
+    expect((await paymentsFor(errand.id)).map((p) => p.amountKobo)).toEqual([fee, 900_000 - leftOver]);
+    expect(await refundsFor(errand.id)).toEqual([]);
     const agentAfter = await balanceOf(t, agent);
     expect(agentAfter.availableKobo - agentBefore.availableKobo).toBe(900_000);
     expect(agentAfter.heldKobo - agentBefore.heldKobo).toBe(150_000);
     expect(await trialBalance()).toBe(0);
 
-    const history = await request(t.http).get('/v1/wallet/transactions').set(customer.headers).expect(200);
-    expect(history.body.transactions?.[0]?.label ?? history.body[0]?.label).toBe('Settled by Jiffo support');
+    const history = await request(t.http).get('/v1/wallet/transactions').set(agent.headers).expect(200);
+    expect(history.body[0].label).toBe('Settled by Jiffo support');
   });
 
   it('gives the agent a receipt when support pays them on an errand it cancels', async () => {

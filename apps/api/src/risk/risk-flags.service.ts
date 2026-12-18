@@ -17,11 +17,11 @@ import { DB, type Db } from '../db/database.module';
 import { openField } from '../db/fields';
 import {
   agentApplications,
-  deposits,
   errandTrail,
   devices,
   errandStops,
   errands,
+  payments,
   payoutAccounts,
   riskFlagErrands,
   riskFlags,
@@ -256,7 +256,8 @@ export class RiskFlagsService implements OnApplicationBootstrap, BeforeApplicati
       if (by.length) await this.raisePair('pair_shared_phone', errand, { by });
     });
     await step('shared bank', async () => {
-      if (await this.toppedUpFromAgent(pair.customerId, pair.agentId)) await this.raisePair('pair_shared_bank', errand);
+      if (await this.paidFromAgentsBank(pair.customerId, pair.agentId))
+        await this.raisePair('pair_shared_bank', errand);
     });
     await step('shared network', async () => {
       const { sharedNetworkDays, busyNetworkAccounts } = await this.risk(errand.countryCode);
@@ -307,15 +308,15 @@ export class RiskFlagsService implements OnApplicationBootstrap, BeforeApplicati
   }
 
   /**
-   * Whether the customer's wallet was topped up from a bank account in the name on one of the agent's payout
-   * accounts: a transfer whose sender isn't the customer, named as the agent's bank names them.
+   * Whether the customer paid for an errand from a bank account in the name on one of the agent's payout accounts:
+   * a transfer whose sender isn't the customer, named as the agent's bank names them.
    */
-  private async toppedUpFromAgent(customerId: string, agentId: string) {
+  private async paidFromAgentsBank(customerId: string, agentId: string) {
     const [senders, accounts] = await Promise.all([
       this.db
-        .selectDistinct({ name: deposits.senderName })
-        .from(deposits)
-        .where(and(eq(deposits.userId, customerId), eq(deposits.senderMismatch, true), isNotNull(deposits.senderName))),
+        .selectDistinct({ name: payments.senderName })
+        .from(payments)
+        .where(and(eq(payments.userId, customerId), eq(payments.senderMismatch, true), isNotNull(payments.senderName))),
       this.db
         .select({ name: payoutAccounts.accountName })
         .from(payoutAccounts)

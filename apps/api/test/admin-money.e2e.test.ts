@@ -10,7 +10,7 @@ import {
   balanceOf,
   createErrand,
   createTestApp,
-  fund,
+  savedCard,
   signIn,
   type Person,
   type TestApp,
@@ -40,7 +40,7 @@ describe('admin money', () => {
     customer = await signIn(t, 'customer');
     agent = await signIn(t, 'agent');
     await request(t.http).patch('/v1/me').set(agent.headers).send({ lastName: 'Bakare' }).expect(200);
-    await fund(t, customer, 3_000_000);
+    await savedCard(t, customer);
   });
   afterAll(() => t.close());
 
@@ -72,14 +72,12 @@ describe('admin money', () => {
     const res = await get('summary?country=NG&days=7').expect(200);
     expect(res.body.days).toBe(7);
     expect(res.body.daily).toHaveLength(7);
-    expect(res.body.held.customerWalletsKobo).toBeGreaterThan(0);
     expect(res.body.held.agentHeldKobo).toBeGreaterThan(0);
     expect(res.body.platform.revenueKobo).toBeGreaterThan(before.platform.revenueKobo);
     // Other tests in the run add their own sources; this run's errand shows as service fees and commission.
     expect(res.body.revenue).toContainEqual(
       expect.objectContaining({ kind: 'settle', label: 'Service fees and commission' }),
     );
-    expect(res.body.topUps.count).toBeGreaterThanOrEqual(1);
     // Revenue over the period adds up to the day-by-day series.
     const fromDays = res.body.daily.reduce((s: number, d: { revenueKobo: number }) => s + d.revenueKobo, 0);
     expect(fromDays).toBe(res.body.revenue.reduce((s: number, r: { kobo: number }) => s + r.kobo, 0));
@@ -130,7 +128,7 @@ describe('admin money', () => {
         .body.error.code,
     ).toBe('wrong_account');
     const stranger = await signIn(t, 'customer');
-    const theirs = await createErrand(t, (await fund(t, stranger, 1_000_000), stranger));
+    const theirs = await createErrand(t, (await savedCard(t, stranger), stranger));
     expect(
       (
         await adjust({
@@ -172,31 +170,51 @@ describe('admin money', () => {
     expect(await trialBalance()).toBe(0);
   });
 
-  it('lists top-ups and withdrawals, and finds them by person or reference', async () => {
+  it('lists top-ups of before and withdrawals, and finds them by person or reference', async () => {
+    // Top-ups from when customers had a wallet: one paid, and one nobody paid into.
+    const topUp = (values: Partial<typeof depositsTable.$inferInsert>) =>
+      t.db
+        .insert(depositsTable)
+        .values({
+          userId: customer.userId,
+          countryCode: 'NG',
+          provider: 'fake',
+          reference: `jd-${randomUUID()}`,
+          amountKobo: 100_000,
+          accountNumber: '9900000001',
+          accountName: 'Jiffo Checkout',
+          bankName: 'Test Bank',
+          expiresAt: new Date(Date.now() + 30 * 60_000),
+          ...values,
+        })
+        .returning()
+        .then(([row]) => row!);
+    const paid = await topUp({
+      amountKobo: 3_000_000,
+      paidKobo: 3_000_000,
+      status: 'succeeded',
+      completedAt: new Date(),
+    });
     const deposits = await get('deposits?country=NG').expect(200);
-    const mine = deposits.body.deposits.find((d: { person: { id: string } }) => d.person.id === customer.userId);
-    expect(mine).toMatchObject({ status: 'succeeded', paidKobo: 3_000_000 });
+    const mine = deposits.body.deposits.find((d: { id: string }) => d.id === paid.id);
+    expect(mine).toMatchObject({ status: 'succeeded', paidKobo: 3_000_000, person: { id: customer.userId } });
     const byRef = await get(`deposits?country=NG&q=${mine.reference}`).expect(200);
     expect(byRef.body.deposits.map((d: { id: string }) => d.id)).toEqual([mine.id]);
     expect((await get('deposits?country=NG&filter=failed').expect(200)).body.deposits).toEqual([]);
 
     // A top-up nobody paid into reads as expired once its account number has lapsed, not as waiting.
-    const open = await request(t.http)
-      .post('/v1/wallet/deposits')
-      .set(customer.headers)
-      .send({ amountKobo: 100_000 })
-      .expect(201);
+    const open = await topUp({});
     const ids = async (filter: string) =>
       (await get(`deposits?country=NG&filter=${filter}`).expect(200)).body.deposits.map((d: { id: string }) => d.id);
-    expect(await ids('pending')).toContain(open.body.id);
+    expect(await ids('pending')).toContain(open.id);
     await t.db
       .update(depositsTable)
       .set({ expiresAt: new Date(Date.now() - 60_000) })
-      .where(eq(depositsTable.id, open.body.id));
-    expect(await ids('pending')).not.toContain(open.body.id);
-    expect(await ids('expired')).toContain(open.body.id);
+      .where(eq(depositsTable.id, open.id));
+    expect(await ids('pending')).not.toContain(open.id);
+    expect(await ids('expired')).toContain(open.id);
     const all = (await get('deposits?country=NG').expect(200)).body.deposits;
-    expect(all.find((d: { id: string }) => d.id === open.body.id).status).toBe('expired');
+    expect(all.find((d: { id: string }) => d.id === open.id).status).toBe('expired');
 
     // The agent withdraws to their own account.
     await adjust({

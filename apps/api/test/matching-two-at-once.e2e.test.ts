@@ -12,7 +12,7 @@ import {
   approved,
   createErrand,
   createTestApp,
-  fund,
+  savedCard,
   signIn,
   type Person,
   type TestApp,
@@ -73,8 +73,8 @@ describe('two errands at once', () => {
     await matching({ ...DEFAULT_MATCHING_SETTINGS, fakeGpsHoldHours: 0 });
     first = await signIn(t, 'customer');
     second = await signIn(t, 'customer');
-    await fund(t, first, 100_000_000);
-    await fund(t, second, 100_000_000);
+    await savedCard(t, first);
+    await savedCard(t, second);
     const admin = (path: string, body: object, method: 'post' | 'patch' = 'post') =>
       request(t.http)[method](`/v1/admin${path}`).set(owner.headers).send(body);
     const states = (await request(t.http).get('/v1/admin/states?country=NG').set(owner.headers).expect(200))

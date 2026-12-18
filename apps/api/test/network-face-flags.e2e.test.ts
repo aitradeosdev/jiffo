@@ -12,7 +12,7 @@ import {
   adminAs,
   createErrand,
   createTestApp,
-  fund,
+  savedCard,
   randomIp,
   signIn,
   uniqueNin,
@@ -71,7 +71,7 @@ describe('network and same-face flags', () => {
   const pair = async () => {
     const customer = await signIn(t, 'customer');
     const agent = await signIn(t, 'agent');
-    await fund(t, customer);
+    await savedCard(t, customer);
     return { customer, agent };
   };
   const accepted = async (customer: Person, agent: Person) => {

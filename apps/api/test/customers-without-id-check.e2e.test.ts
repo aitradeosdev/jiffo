@@ -5,12 +5,13 @@ import { eq, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { deposits } from '../src/db/schema';
-import { adminAs, balanceOf, createErrand, createTestApp, deliverWebhook, fund, signIn, type TestApp } from './helpers';
+import { adminAs, createErrand, createTestApp, deliverWebhook, savedCard, signIn, type TestApp } from './helpers';
 
 /**
- * Customers don't check their ID, as on other delivery apps: they add money and request errands as soon as they
- * sign in. With no checked ID, they get no account number of their own either, which the bank would only issue
- * against a BVN in a checked name. Agents still check theirs (id-check-switches, identity-types).
+ * Customers don't check their ID, as on other delivery apps: they save a card or pay from their bank, and request
+ * errands, as soon as they sign in. With no checked ID, they get no account number of their own either, which the
+ * bank would only issue against a BVN in a checked name. Agents still check theirs (id-check-switches,
+ * identity-types).
  */
 describe('customers without an ID check', () => {
   let t: TestApp;
@@ -24,11 +25,15 @@ describe('customers without an ID check', () => {
   afterAll(() => t.close());
   afterEach(() => vi.restoreAllMocks());
 
-  it('add money and request errands as soon as they sign in', async () => {
+  it('save a card, or pay from their bank, and request errands as soon as they sign in', async () => {
     const customer = await signIn(t, 'customer');
-    await fund(t, customer);
-    expect((await balanceOf(t, customer)).balanceKobo).toBe(5_000_000);
-    await createErrand(t, customer);
+    await savedCard(t, customer);
+    expect(await createErrand(t, customer)).toMatchObject({ status: 'requested', payWith: 'card' });
+    const fromBank = await signIn(t, 'customer');
+    expect(await createErrand(t, fromBank, { payWith: 'transfer' })).toMatchObject({
+      status: 'awaiting_payment',
+      payWith: 'transfer',
+    });
   });
 
   it('have no ID check to take, and neither the apps nor the panel are told of one', async () => {

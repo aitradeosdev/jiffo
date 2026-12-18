@@ -26,10 +26,13 @@ export const TERMINAL_STATES: ReadonlySet<ErrandState> = new Set(['completed', '
 /**
  * How a customer pays for an errand: with a saved card, charged whenever the errand needs money; or from their bank,
  * by a transfer to a one-time account number or a USSD code, paid before it goes out to agents. `wallet` is the
- * customer wallet of before.
+ * customer wallet of before, kept for errands paid from it: customers have no wallet now.
  */
 export const PAY_WITH = ['wallet', 'card', 'transfer', 'ussd'] as const;
 export type PayWith = (typeof PAY_WITH)[number];
+
+/** How a new errand can be paid for: never from a wallet. */
+export const PAY_WITH_NOW = ['card', 'transfer', 'ussd'] as const satisfies readonly PayWith[];
 
 /**
  * Paid from the customer's bank, which nobody can charge again: paid before it goes out, and anything more it needs

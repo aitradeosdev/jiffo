@@ -730,13 +730,10 @@ export class ErrandsService implements OnModuleInit {
     if (input.scheduledFor && input.scheduledFor.getTime() < Date.now() + 15 * MINUTE_MS) {
       throw unprocessable('schedule_too_soon', 'Schedule at least 15 minutes ahead, or send it now');
     }
-    // Nothing is held until an agent accepts: a card is charged then, and a wallet must cover the errand before
-    // it goes out. Paid from the bank, it waits for the customer's money before it goes out at all.
+    // Nothing is held until an agent accepts, when the card is charged. Paid from the bank, it waits for the
+    // customer's money before it goes out at all.
     const serviceFeeKobo = serviceFee(input.feeKobo, settings.fees);
     const card = input.payWith === 'card' ? await this.cards.payable(auth, input.cardId) : null;
-    if (input.payWith === 'wallet') {
-      await this.assertWalletCovers(customer.id, country, input.feeKobo, settings, 'send this errand');
-    }
     const status: ErrandState = paidFromBank(input.payWith) ? 'awaiting_payment' : 'requested';
 
     const created = await this.db.transaction(async (tx) => {
@@ -1196,11 +1193,11 @@ export class ErrandsService implements OnModuleInit {
         throw conflict('errand_changed', 'This errand changed. Refresh and try again.', { version: current.version });
       }
       nextState(current.status, input.event, transitionContext(current, precheckActor));
-      // From the wallet, it must cover the new fee. Paid by card, the card is charged when an agent accepts at the new
-      // fee; from the bank, the difference is paid before it goes up (WalletService).
+      // Paid by card, the card is charged when an agent accepts at the new fee; from the bank, the difference is
+      // paid before it goes up (WalletService). An errand paid from a wallet of before must be covered by it.
       if (input.event === 'raise_fee' && current.payWith === 'wallet') {
         const { amountKobo } = this.parse('raise_fee', input.data);
-        await this.assertWalletCovers(current.customerId, current.countryCode, amountKobo, settings, 'raise the fee');
+        await this.assertWalletCovers(current.customerId, current.countryCode, amountKobo, settings);
       }
     }
     if (input.event === 'send_item_amount') {
@@ -1344,6 +1341,11 @@ export class ErrandsService implements OnModuleInit {
         // An agent accepting, with nobody to ask: the errand waits for its customer to pay, and the agent moves on.
         await this.paymentFailed(errandId, outcome.reason);
         throw conflict('customer_payment_failed', "The customer's payment didn't go through. Try another errand.");
+      }
+      // Another agent is accepting it, its card being charged for them: the first to be paid for wins
+      // (docs/matching.md, M7). One whose answer was lost is still being paid, and the errand may yet be free.
+      if (outcome.status === 'busy' && outcome.inFlight && payer === 'absent') {
+        throw conflict('errand_taken', 'This errand was taken');
       }
       throw chargeRefusal(outcome);
     }
@@ -1522,7 +1524,7 @@ export class ErrandsService implements OnModuleInit {
   async useCard(errandId: string, auth: AuthContext, cardId: string) {
     const { errand, role } = await this.load(errandId, auth);
     if (role !== 'customer') throw notFound('errand_not_found', 'Errand not found');
-    if (errand.payWith !== 'card') throw conflict('not_paid_by_card', 'This errand is paid from your wallet');
+    if (errand.payWith !== 'card') throw conflict('not_paid_by_card', "This errand isn't paid by card");
     if (errand.status === 'cancelled' || errand.status === 'expired') {
       throw conflict('errand_ended', 'This errand has ended');
     }
@@ -1564,18 +1566,17 @@ export class ErrandsService implements OnModuleInit {
     return { status: status === 'failed' || seen === 'failed' ? ('failed' as const) : ('pending' as const) };
   }
 
-  /** The wallet must hold the fee and its service fee before an errand goes out or its fee goes up. */
+  /** An errand paid from a wallet of before: the wallet must hold the new fee and its service fee. */
   private async assertWalletCovers(
     customerId: string,
     countryCode: string,
     feeKobo: number,
     settings: CountrySettings,
-    action: string,
   ) {
     const neededKobo = feeKobo + serviceFee(feeKobo, settings.fees);
     const balanceKobo = await this.wallet.customerBalance(customerId, countryCode);
     if (balanceKobo < neededKobo) {
-      throw conflict('insufficient_funds', `Top up your wallet to ${action}`, { neededKobo, balanceKobo });
+      throw conflict('insufficient_funds', "Your wallet doesn't cover that fee", { neededKobo, balanceKobo });
     }
   }
 

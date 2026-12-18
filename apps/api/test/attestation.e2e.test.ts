@@ -11,7 +11,7 @@ import {
   attestation,
   createErrand,
   createTestApp,
-  fund,
+  savedCard,
   passSelfie,
   randomPhone,
   signed,
@@ -185,7 +185,7 @@ describe('app attestation', () => {
     const agent = await signIn(t, 'agent', { noSelfie: true });
     const busy = await signIn(t, 'agent');
     const customer = await signIn(t, 'customer');
-    await fund(t, customer);
+    await savedCard(t, customer);
     const errand = await createErrand(t, customer);
     await act(t, busy, errand.id, 'accept');
     enforce();

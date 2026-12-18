@@ -26,7 +26,7 @@ import { AgentsService } from '../agents/agents.service';
 import { ApiError, conflict, notFound, unprocessable } from '../common/errors';
 import type { AuthContext } from '../auth/auth.types';
 import { InsufficientFunds, LedgerService, accountKey, transfer, type AccountRef } from './ledger.service';
-import { errandPaid, NeedsFunding, refundErrandPaid, tipAgent } from './errand-money';
+import { errandPaid, isTipped, NeedsFunding, refundErrandPaid, tipAgent } from './errand-money';
 import {
   chargeRefusal,
   ErrandPaymentsService,
@@ -390,7 +390,7 @@ export class WalletService {
     const agentId = errand.agentId;
     const choice: PayChoice | null = pay ?? (errand.payWith === 'card' ? { method: 'card' } : null);
     if (choice) {
-      if (await this.tipped(errand.id)) throw conflict('already_tipped', 'You already tipped on this errand');
+      if (await isTipped(this.db, errand.id)) throw conflict('already_tipped', 'You already tipped on this errand');
       const paidKobo = await this.errandPayments.paidFor(errand.id, errand.countryCode);
       const seen = { version: errand.version, paidKobo };
       if (choice.method === 'card') {
@@ -402,9 +402,17 @@ export class WalletService {
           present: true,
           cardId: choice.cardId,
         });
-        if (outcome.status !== 'paid') throw chargeRefusal(outcome);
+        if (outcome.status !== 'paid') {
+          // Another tip got in first: nothing was charged for this one.
+          if (outcome.status === 'changed' && (await isTipped(this.db, errand.id))) {
+            throw conflict('already_tipped', 'You already tipped on this errand');
+          }
+          throw chargeRefusal(outcome);
+        }
         // Recorded with the payment; a second tip that got there first is given back instead.
-        if (!(await this.tipped(errand.id))) throw conflict('already_tipped', 'You already tipped on this errand');
+        if (!(await isTipped(this.db, errand.id))) {
+          throw conflict('already_tipped', 'You already tipped on this errand');
+        }
         return { agentId, amountKobo, told: true };
       }
       const outcome = await this.errandPayments.startFromBank({
@@ -438,15 +446,6 @@ export class WalletService {
     );
     if (!posted) throw conflict('already_tipped', 'You already tipped on this errand');
     return { agentId, amountKobo, told: false };
-  }
-
-  /** Whether the errand's agent was tipped. */
-  private async tipped(errandId: string) {
-    const [tip] = await this.db
-      .select({ id: journalEntries.id })
-      .from(journalEntries)
-      .where(eq(journalEntries.key, `errand:${errandId}:tip`));
-    return !!tip;
   }
 
   /* ---------- Held earnings ---------- */

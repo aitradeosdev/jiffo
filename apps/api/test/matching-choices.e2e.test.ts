@@ -5,7 +5,7 @@ import {
   adminAs,
   createErrand,
   createTestApp,
-  fund,
+  savedCard,
   LAGOS_STOPS,
   signIn,
   type Person,
@@ -25,7 +25,7 @@ describe('matching choices', () => {
   beforeAll(async () => {
     t = await createTestApp();
     customer = await signIn(t, 'customer');
-    await fund(t, customer, 50_000_000);
+    await savedCard(t, customer);
   });
   afterAll(() => t.close());
 
@@ -158,7 +158,7 @@ describe('matching choices', () => {
 
     it('counts for the customer only the agents nearby who could take their errand', async () => {
       const solo = await signIn(t, 'customer');
-      await fund(t, solo, 5_000_000);
+      await savedCard(t, solo);
       const [willing, short, apart] = [await signIn(t, 'agent'), await signIn(t, 'agent'), await signIn(t, 'agent')];
       await noMatch(solo, (await ended(apart, solo)).id).expect(200);
       const errand = await createErrand(t, solo);

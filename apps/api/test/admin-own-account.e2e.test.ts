@@ -9,7 +9,7 @@ import {
   balanceOf,
   createErrand,
   createTestApp,
-  fund,
+  savedCard,
   signIn,
   type Person,
   type TestApp,
@@ -37,7 +37,7 @@ describe('staff and their own app accounts', () => {
     const me = await signIn(t, 'customer');
     // They applied to be an agent too, so there are details of theirs to reveal: a customer alone has none.
     await t.db.insert(agentApplications).values({ userId: me.userId, countryCode: 'NG', status: 'review' });
-    await fund(t, me, 50_000);
+    await savedCard(t, me);
     const before = await balanceOf(t, me);
     const finance = await adminAs(t, 'finance', { phone: me.phone });
     const safety = await adminAs(t, 'safety', { phone: me.phone });
@@ -131,7 +131,7 @@ describe('staff and their own app accounts', () => {
   it('refuses settling an errand they are the customer or the agent of', async () => {
     const customer = await signIn(t, 'customer');
     const agent: Person = await signIn(t, 'agent');
-    await fund(t, customer, 2_000_000);
+    await savedCard(t, customer);
     const errand = await createErrand(t, customer);
     await act(t, agent, errand.id, 'accept');
     await act(t, agent, errand.id, 'start');

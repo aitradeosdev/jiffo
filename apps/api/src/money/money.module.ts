@@ -3,7 +3,6 @@ import { APP_CONFIG, AppConfig } from '../config/app-config';
 import { RECURRING_JOBS, type RecurringJobs } from '../timers/recurring-jobs';
 import { CardsController, PaymentReturnController } from './cards.controller';
 import { CardsService } from './cards.service';
-import { DepositsService } from './deposits.service';
 import { ErrandPaymentsService } from './errand-payments.service';
 import { LedgerService } from './ledger.service';
 import { MoneyController } from './money.controller';
@@ -21,7 +20,6 @@ import { WithdrawalHoldsService } from './withdrawal-holds.service';
   providers: [
     LedgerService,
     WalletService,
-    DepositsService,
     PayoutsService,
     ReconciliationService,
     WithdrawalHoldsService,
@@ -33,7 +31,6 @@ import { WithdrawalHoldsService } from './withdrawal-holds.service';
   exports: [
     LedgerService,
     WalletService,
-    DepositsService,
     PayoutsService,
     ReconciliationService,
     WithdrawalHoldsService,

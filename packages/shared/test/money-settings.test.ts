@@ -73,18 +73,24 @@ describe('money', () => {
 });
 
 describe('country settings', () => {
-  it('reads settings saved before the deposit and withdrawal limits existed', () => {
+  it('reads settings saved before the withdrawal limit and the transfer account timer existed', () => {
     const old = structuredClone(NIGERIA_DEFAULT_SETTINGS) as {
       limits: Partial<typeof NIGERIA_DEFAULT_SETTINGS.limits>;
       timers: Partial<typeof NIGERIA_DEFAULT_SETTINGS.timers>;
     };
-    delete old.limits.minDepositKobo;
-    delete old.limits.maxDepositKobo;
     delete old.limits.minWithdrawalKobo;
     delete old.timers.depositAccountMinutes;
     const parsed = CountrySettingsSchema.parse(old);
-    expect(parsed.limits).toMatchObject({ minDepositKobo: 10_000, maxDepositKobo: null, minWithdrawalKobo: 10_000 });
+    expect(parsed.limits.minWithdrawalKobo).toBe(10_000);
     expect(parsed.timers.depositAccountMinutes).toBe(30);
+  });
+
+  it('reads settings saved with the wallet top-up limits of before, leaving them out', () => {
+    const old = { ...structuredClone(NIGERIA_DEFAULT_SETTINGS), limits: {} as Record<string, unknown> };
+    Object.assign(old.limits, NIGERIA_DEFAULT_SETTINGS.limits, { minDepositKobo: 10_000, maxDepositKobo: null });
+    const parsed = CountrySettingsSchema.parse(old);
+    expect(parsed.limits).not.toHaveProperty('minDepositKobo');
+    expect(parsed.limits).not.toHaveProperty('maxDepositKobo');
   });
 
   it('reads settings saved before saved cards existed', () => {
@@ -128,7 +134,8 @@ describe('country settings', () => {
     expect(pub).not.toHaveProperty('limits');
     expect(pub.identity).not.toHaveProperty('provider');
     expect(pub.fees).not.toHaveProperty('commissionBps');
-    expect(pub.wallet).toEqual({ minDepositKobo: 10_000, maxDepositKobo: null, minWithdrawalKobo: 10_000 });
+    // Customers have no wallet: only agents' withdrawals have a smallest amount.
+    expect(pub.wallet).toEqual({ minWithdrawalKobo: 10_000 });
     // What adding a card costs and how many a customer can keep, for the app to say; not the daily try limit.
     expect(pub.cards).toEqual({ checkKobo: 5_000, maxSaved: 5 });
     // Whether urgent errands are offered one agent at a time, so the customer's app says how it's matched.

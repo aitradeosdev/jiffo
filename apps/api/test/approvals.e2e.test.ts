@@ -12,7 +12,7 @@ import {
   balanceOf,
   createErrand,
   createTestApp,
-  fund,
+  savedCard,
   signIn,
   switchProvider,
   type Person,
@@ -277,7 +277,7 @@ describe('admin approvals', () => {
     try {
       const agent = await signIn(t, 'agent');
       const buyer = await signIn(t, 'customer');
-      await fund(t, buyer, 3_000_000);
+      await savedCard(t, buyer);
       const ops = await adminAs(t, 'operations');
       const disputes = await adminAs(t, 'disputes');
       const disputed = async () => {
@@ -355,7 +355,7 @@ describe('admin approvals', () => {
       // An agent with one errand done (written directly: how it got done is tested elsewhere).
       const busy = await signIn(t, 'agent');
       const buyer = await signIn(t, 'customer');
-      await fund(t, buyer, 1_000_000);
+      await savedCard(t, buyer);
       const done = await createErrand(t, buyer);
       await t.db.update(errands).set({ agentId: busy.userId, status: 'completed' }).where(eq(errands.id, done.id));
       const asked = await request(t.http)

@@ -9,7 +9,6 @@ import { badRequest, forbidden, notFound, unauthorized } from '../common/errors'
 import { redact } from '../common/redact';
 import { ProvidersService } from '../providers/providers.service';
 import { PaymentsProviderError, type PaymentsAdapter } from '../adapters/payments';
-import { DepositsService } from './deposits.service';
 import { AlertsService } from '../alerts/alerts.service';
 import { APP_CONFIG, type AppConfig } from '../config/app-config';
 import { PayoutsService } from './payouts.service';
@@ -29,7 +28,6 @@ export class WebhooksController {
   constructor(
     @Inject(DB) private readonly db: Db,
     private readonly providers: ProvidersService,
-    private readonly deposits: DepositsService,
     private readonly payouts: PayoutsService,
     private readonly customerPayments: PaymentsService,
     private readonly refunds: RefundsService,
@@ -114,31 +112,26 @@ export class WebhooksController {
   }
 
   /**
-   * News of a payment: one made on a checkout (a card check), else a top-up of before. Told it was paid but the
-   * provider's API doesn't show it yet, this throws, so the provider delivers the webhook again later instead
-   * of it being kept as handled.
+   * News of a payment: for an errand, or a card being saved. Told it was paid but the provider's API doesn't show it
+   * yet, this throws, so the provider delivers the webhook again later instead of it being kept as handled.
    */
   private async charged(provider: string, payments: PaymentsAdapter, event: { reference: string; eventKey: string }) {
     const payment = await this.customerPayments.sync(event.reference);
-    if (payment) {
-      if (payment.payment.status !== 'succeeded' && payment.seen === 'pending') {
-        throw new Error(`Payment ${event.reference} not visible as paid yet`);
-      }
-      return;
+    if (!payment) return this.unknownPayment(provider, payments, event);
+    if (payment.payment.status !== 'succeeded' && payment.seen === 'pending') {
+      throw new Error(`Payment ${event.reference} not visible as paid yet`);
     }
-    const deposit = await this.deposits.sync(event.reference);
-    if (!deposit) await this.unknownDeposit(provider, payments, event);
-    if (deposit?.status === 'pending') throw new Error(`Deposit ${event.reference} not visible as paid yet`);
   }
 
   /**
-   * A payment under a reference no top-up here has, such as a transfer into an own account number given out
-   * before those were withdrawn: money with no customer. Once the provider confirms it was paid, finance is
-   * alerted to find whose it is; nothing is credited. While it can't be confirmed either way (the provider
-   * can't be asked, or doesn't show it paid yet), this throws, so the webhook is delivered again rather than
-   * kept as handled with nobody told. A reference the provider has no record of is nothing to look at.
+   * A payment under a reference that isn't a payment here, such as a transfer for a wallet top-up of before, or
+   * into an own account number given out before those were withdrawn: money with no customer. Once the provider
+   * confirms it was paid, finance is alerted to find whose it is; nothing is credited. While it can't be confirmed
+   * either way (the provider can't be asked, or doesn't show it paid yet), this throws, so the webhook is delivered
+   * again rather than kept as handled with nobody told. A reference the provider has no record of is nothing to
+   * look at.
    */
-  private async unknownDeposit(
+  private async unknownPayment(
     provider: string,
     payments: PaymentsAdapter,
     event: { reference: string; eventKey: string },
@@ -155,7 +148,7 @@ export class WebhooksController {
       countryCode: this.config.DEFAULT_COUNTRY,
       kind: 'deposit_unknown',
       dedupeKey: event.reference,
-      message: `${provider} reported a payment for ${event.reference}, which matches no top-up. Find whose money it is before crediting anyone.`,
+      message: `${provider} reported a payment for ${event.reference}, which matches no payment here. Find whose money it is before giving it to anyone.`,
       data: { provider, reference: event.reference, eventKey: event.eventKey },
     });
   }

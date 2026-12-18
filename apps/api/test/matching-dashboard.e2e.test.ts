@@ -4,7 +4,16 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { DEFAULT_MATCHING_SETTINGS } from '@jiffo/shared';
 import { agentPresence, errandOffers, errands } from '../src/db/schema';
 import { AgentLocations } from '../src/matching/agent-locations';
-import { adminAs, approved, createErrand, createTestApp, fund, signIn, type Person, type TestApp } from './helpers';
+import {
+  adminAs,
+  approved,
+  createErrand,
+  createTestApp,
+  savedCard,
+  signIn,
+  type Person,
+  type TestApp,
+} from './helpers';
 
 const box = (west: number, south: number, east: number, north: number) => ({
   type: 'Polygon' as const,
@@ -98,7 +107,7 @@ describe('the matching dashboard', () => {
     original = (await admin('/settings?country=NG').expect(200)).body;
     await country({ ...DEFAULT_MATCHING_SETTINGS });
     customer = await signIn(t, 'customer');
-    await fund(t, customer, 100_000_000);
+    await savedCard(t, customer);
     const states = (await admin('/states?country=NG').expect(200)).body as Array<{ id: string; code: string }>;
     enugu = states.find((s) => s.code === 'EN')!.id;
     const post = (path: string, body: object) =>

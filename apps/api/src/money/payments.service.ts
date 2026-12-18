@@ -2,11 +2,12 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { and, asc, count, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import { DB, type Db, type Tx } from '../db/database.module';
 import { TERMINAL_STATES, type ErrandState } from '@jiffo/shared';
-import { errands, paymentCards, payments, refunds } from '../db/schema';
+import { errands, paymentCards, payments, refunds, users } from '../db/schema';
 import { FakePaymentsAdapter, PaymentsProviderError, type CardDetails, type PaymentStatus } from '../adapters/payments';
 import { ENV_ADAPTERS, type Adapters } from '../providers/env-adapters';
 import { CountriesService } from '../countries/countries.service';
 import { ProvidersService } from '../providers/providers.service';
+import { senderIsNamed } from '../common/names';
 import { errandPaid, refundErrandPaid, tipAgent } from './errand-money';
 import { LedgerService } from './ledger.service';
 import { RefundsService } from './refunds.service';
@@ -58,7 +59,7 @@ export class PaymentsService {
     @Inject(ENV_ADAPTERS) env: Adapters,
   ) {
     // The fake bank of development pays errands' transfers and USSD codes by itself; it then tells this service, as
-    // a webhook would. Top-ups are the wallet's own (DepositsService).
+    // a webhook would.
     if (env.payments instanceof FakePaymentsAdapter) {
       env.payments.whenAutoPaid((reference) => {
         if (!reference.startsWith(ERRAND_PAYMENT_PREFIX)) return;
@@ -95,7 +96,7 @@ export class PaymentsService {
     const seen = await via.verifyPayment(reference);
     if (seen.status !== 'success') return { payment, seen: seen.status };
     // Read before the transaction: a query on the pool while holding a locked connection could starve it.
-    const [{ currency }, { settings }, errandBefore] = await Promise.all([
+    const [{ currency }, { settings }, errandBefore, sender] = await Promise.all([
       this.countries.basics(payment.countryCode),
       this.countries.currentSettings(payment.countryCode),
       payment.errandId
@@ -105,6 +106,7 @@ export class PaymentsService {
             .where(eq(errands.id, payment.errandId))
             .then(([row]) => row)
         : undefined,
+      this.sender(payment, seen),
     ]);
     if (seen.currency !== currency) {
       throw new Error(`Payment ${reference} arrived in ${seen.currency}, expected ${currency}`);
@@ -137,6 +139,7 @@ export class PaymentsService {
           providerPaymentId: seen.providerId,
           cardId: done.cardId,
           failureReason: done.failureReason,
+          ...sender,
           completedAt: new Date(),
         })
         .where(eq(payments.id, locked.id))
@@ -166,6 +169,23 @@ export class PaymentsService {
       );
     }
     return { payment: recorded.payment, seen: 'success' };
+  }
+
+  /**
+   * Paid from the bank: the account it came from, and whether its name isn't the customer's, which a fraud check
+   * looks at (RiskFlagsService, E6). A card's payment has no sender.
+   */
+  private async sender(payment: PaymentRow, seen: PaymentStatus) {
+    if (payment.method === 'card' || !seen.senderName) return {};
+    const [customer] = await this.db
+      .select({ firstName: users.firstName, lastName: users.lastName })
+      .from(users)
+      .where(eq(users.id, payment.userId));
+    return {
+      senderName: seen.senderName,
+      senderBank: seen.senderBank,
+      senderMismatch: !senderIsNamed(seen.senderName, customer?.firstName ?? null, customer?.lastName ?? null),
+    };
   }
 
   /** A card check keeps nothing: all of it is owed back to the customer, and the provider's fee is Jiffo's. */

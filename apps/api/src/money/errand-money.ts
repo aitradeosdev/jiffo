@@ -1,7 +1,7 @@
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { holdsEarnings, type AgentTier } from '@jiffo/shared';
 import type { Tx } from '../db/database.module';
-import { earningHolds, payments, refunds, type errands } from '../db/schema';
+import { earningHolds, journalEntries, payments, refunds, type errands } from '../db/schema';
 import { transfer, type AccountRef, type LedgerService } from './ledger.service';
 
 type ErrandRow = typeof errands.$inferSelect;
@@ -85,6 +85,18 @@ export async function refundErrandPaid(
   return leftKobo;
 }
 
+/** The ledger key of an errand's tip: one per errand. */
+const tipKey = (errandId: string) => `errand:${errandId}:tip`;
+
+/** Whether the errand's agent was tipped. */
+export async function isTipped(db: Tx, errandId: string) {
+  const [tip] = await db
+    .select({ id: journalEntries.id })
+    .from(journalEntries)
+    .where(eq(journalEntries.key, tipKey(errandId)));
+  return !!tip;
+}
+
 /**
  * A tip for the errand's agent from `from`, wholly theirs, on the same timing as their earnings. False when the
  * errand was tipped already: one tip per errand.
@@ -104,7 +116,7 @@ export async function tipAgent(
   const { errand } = input;
   const hold = holdsEarnings(input.tier);
   const posted = await ledger.post(tx, {
-    key: `errand:${errand.id}:tip`,
+    key: tipKey(errand.id),
     kind: 'tip',
     countryCode: errand.countryCode,
     currency: input.currency,

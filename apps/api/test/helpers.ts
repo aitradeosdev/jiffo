@@ -24,14 +24,20 @@ import {
   agentPresence,
   errandOffers,
   agentSelfieChecks,
-  deposits,
   devices,
   errands,
   errandStops,
+  journalEntries,
+  ledgerAccounts,
+  payments,
+  postings,
+  refunds,
   type AdminRole,
   adminPasskeys,
   sessions,
 } from '../src/db/schema';
+import { LedgerService } from '../src/money/ledger.service';
+import { WalletService } from '../src/money/wallet.service';
 import { sha256 } from '../src/common/crypto';
 import { SIGNED_HEADERS, signedPayload } from '../src/auth/device-security.service';
 import { ATTEST_HEADERS } from '../src/attestation/attestation.types';
@@ -331,6 +337,7 @@ export function errandBody(overrides: Record<string, unknown> = {}) {
     description: 'Pick up a parcel from the front desk',
     feeKobo: 250_000,
     stops: LAGOS_STOPS,
+    payWith: 'card',
     ...overrides,
   };
 }
@@ -499,14 +506,6 @@ export function deliverWebhook(t: TestApp, hook: { body: Buffer; signature: stri
     .send(hook.body.toString());
 }
 
-/** Tops up a customer's wallet the real way: a deposit, the transfer arriving, and the webhook. */
-export async function fund(t: TestApp, person: Person, amountKobo = 5_000_000) {
-  const res = await request(t.http).post('/v1/wallet/deposits').set(person.headers).send({ amountKobo }).expect(201);
-  const [row] = await t.db.select().from(deposits).where(eq(deposits.id, res.body.id));
-  await deliverWebhook(t, t.payments.pay(row!.reference)).expect(200);
-  return res.body.id as string;
-}
-
 /** Saves a card for a customer the real way: the small check on the provider's page, paid and confirmed. */
 export async function savedCard(t: TestApp, person: Person, card: Parameters<TestApp['payments']['payCard']>[1] = {}) {
   const started = await request(t.http)
@@ -526,6 +525,42 @@ export async function savedCard(t: TestApp, person: Person, card: Parameters<Tes
 
 export async function balanceOf(t: TestApp, person: Person) {
   return (await request(t.http).get('/v1/wallet').set(person.headers).expect(200)).body;
+}
+
+/**
+ * Where an errand's money is, read straight from the database and the ledger. `app` is called on each read, so
+ * these can be set up in a describe block before the app has started.
+ */
+export function moneyProbes(app: () => TestApp) {
+  return {
+    /** Sum of every posting: zero when the ledger balances. */
+    trialBalance: () => app().app.get(WalletService).trialBalance(),
+    paymentsFor: (errandId: string) =>
+      app().db.select().from(payments).where(eq(payments.errandId, errandId)).orderBy(payments.createdAt),
+    refundsFor: async (errandId: string) =>
+      (
+        await app()
+          .db.select({ refund: refunds, reference: payments.reference })
+          .from(refunds)
+          .innerJoin(payments, eq(payments.id, refunds.paymentId))
+          .where(eq(payments.errandId, errandId))
+      ).map((r) => ({ ...r.refund, reference: r.reference })),
+    /** Paid toward the errand and not in escrow or given back. */
+    paidFor: (errandId: string) =>
+      app().app.get(LedgerService).balance(app().db, { type: 'errand_paid', ownerId: errandId }, 'NG'),
+    /** In the errand's escrows: the fee with its service fee, and locked item money. */
+    heldFor: (errandId: string) => app().app.get(WalletService).heldFor(errandId, 'NG'),
+    /** What a journal did to each account, + for debits and - for credits. */
+    journal: async (key: string) => {
+      const rows = await app()
+        .db.select({ type: ledgerAccounts.type, amount: postings.amount })
+        .from(postings)
+        .innerJoin(journalEntries, eq(journalEntries.id, postings.journalId))
+        .innerJoin(ledgerAccounts, eq(ledgerAccounts.id, postings.accountId))
+        .where(eq(journalEntries.key, key));
+      return Object.fromEntries(rows.map((r) => [r.type, Number(r.amount)]));
+    },
+  };
 }
 
 /** A real, tiny JPEG: the server opens every photo it is sent (docs/security-plan.md, C1). */

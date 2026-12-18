@@ -8,7 +8,7 @@ import { hashPassword, verifyPassword } from '../src/admin/passwords';
 import { base32Encode, matchTotp, totpCode, totpStep } from '../src/admin/totp';
 import { adminAudit, admins, adminSessions, adminSignInAttempts, type AdminRole } from '../src/db/schema';
 import { SoftPasskey } from './soft-passkey';
-import { createErrand, createTestApp, fund, randomIp, signIn, type TestApp, staffPhone } from './helpers';
+import { createErrand, createTestApp, savedCard, randomIp, signIn, type TestApp, staffPhone } from './helpers';
 
 const PANEL = 'test-panel-secret-0123456789abcdef0123';
 const PASSWORD = 'a long enough password';
@@ -500,13 +500,11 @@ describe('admin', () => {
   it('counts the day on the overview', async () => {
     const before = await request(t.http).get('/v1/admin/overview?country=NG').set(owner.headers).expect(200);
     const customer = await signIn(t, 'customer');
-    await fund(t, customer, 5_000_000);
+    await savedCard(t, customer);
     await createErrand(t, customer);
     const after = await request(t.http).get('/v1/admin/overview?country=ng').set(owner.headers).expect(200);
     expect(after.body.errands.waiting).toBe(before.body.errands.waiting + 1);
     expect(after.body.errands.requestedToday).toBe(before.body.errands.requestedToday + 1);
-    expect(after.body.today.topUps).toBe(before.body.today.topUps + 1);
-    expect(after.body.balances.customerWalletsKobo).toBe(before.body.balances.customerWalletsKobo + 5_000_000);
     expect(after.body.week).toHaveLength(7);
     await request(t.http).get('/v1/admin/overview?country=XX').set(owner.headers).expect(404);
   });

@@ -36,7 +36,7 @@ uses it.
 | `expo-image-manipulator` | Saving each photo as a JPEG no larger than the server keeps, before it is sent (C1). Smile ID's SDK needs it too | The photo being sent |
 | `expo-notifications` | Push notifications | The platform's push service |
 | `expo-web-browser`, `expo-linking` | Opening an identity provider's page and coming back to the app | The browser |
-| `expo-clipboard` | Copying an account number for a top-up | The clipboard, when the person taps copy |
+| `expo-clipboard` | Copying an account number to pay for an errand by transfer | The clipboard, when the person taps copy |
 | `socket.io-client` | Live errand updates and chat | The Jiffo API only |
 | `@jiffo/shared` | Jiffo's own shared rules and types | — |
 | `@smileid/usesmileid` 12.3.0 (with its `@smileid/*` bridge, kamera camera engine and platform interface) | The agent's selfie check against the face Smile ID kept from their ID check (A4, I2, I8, P8, X4): Smile ID's own screens, camera and liveness. Crash reporting to Smile ID is off | The camera, with permission. Smile ID's API, with a token for that check alone. It sends Smile ID the selfie, liveness frames and its own device metadata |

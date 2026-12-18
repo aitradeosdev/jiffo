@@ -24,7 +24,7 @@ import {
   agentWithMoney,
   createErrand,
   createTestApp,
-  fund,
+  savedCard,
   signed,
   signIn,
   switchProvider,
@@ -98,7 +98,7 @@ describe('agent selfie checks', () => {
   it('keeps sharing the position for a running errand while the selfie is still to take', async () => {
     const agent = await signIn(t, 'agent');
     const customer = await signIn(t, 'customer');
-    await fund(t, customer);
+    await savedCard(t, customer);
     const errand = await createErrand(t, customer);
     await act(t, agent, errand.id, 'accept');
     await ageSelfies(agent, '2 days');
@@ -222,7 +222,7 @@ describe('agent selfie checks', () => {
       .set({ createdAt: sql`${otpChallenges.createdAt} - interval '1 hour'` })
       .where(eq(otpChallenges.phone, agent.phone));
     const asCustomer = await signIn(t, 'customer', { phone: agent.phone });
-    await fund(t, asCustomer);
+    await savedCard(t, asCustomer);
     const waiting = await createErrand(t, asCustomer);
     const verdicts = vi.spyOn(FakeIdentityAdapter.prototype, 'selfieResult');
     verdicts.mockResolvedValue({ status: 'done', outcome: 'failed', note: 'The face did not match' });
