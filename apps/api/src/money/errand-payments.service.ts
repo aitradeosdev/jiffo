@@ -25,10 +25,11 @@ export type ChargeOutcome =
   /** The customer's bank wants them to confirm it, on this page. */
   | { status: 'action'; reference: string; actionUrl: string }
   /**
-   * Another charge for the errand is going through: `inFlight` while it is with the provider for whoever asked,
-   * otherwise its answer was lost, and the payments run finds out how it went.
+   * Another charge for the errand is going through: `inFlight` while it is with the provider for whoever asked
+   * (`acceptingAgentId`: the agent, if it is for an accept), otherwise its answer was lost, and the payments run
+   * finds out how it went.
    */
-  | { status: 'busy'; inFlight: boolean }
+  | { status: 'busy'; inFlight: boolean; acceptingAgentId: string | null }
   /** The provider's answer didn't come: the payments run finds out how it went. */
   | { status: 'unknown' };
 
@@ -152,7 +153,8 @@ export class ErrandPaymentsService {
   /**
    * Charges the errand's card (or `cardId`) `amountKobo`. `seen` is the errand as the caller found it short: a
    * charge is made only while it still stands. `present`: the customer is in the app to confirm a charge their
-   * bank asks about; with nobody there, such a charge counts as turned down.
+   * bank asks about; with nobody there, such a charge counts as turned down. `acceptingAgentId`: the agent accepting,
+   * when that is what it pays for.
    */
   async charge(input: {
     errandId: string;
@@ -161,6 +163,7 @@ export class ErrandPaymentsService {
     seen: { version: number; paidKobo: number };
     present: boolean;
     cardId?: string;
+    acceptingAgentId?: string;
   }): Promise<ChargeOutcome> {
     // One waiting on the customer's bank may have been confirmed since: its money counts before another charge.
     const [waiting] = await this.db
@@ -187,7 +190,10 @@ export class ErrandPaymentsService {
       const [pending] = await tx.select().from(payments).where(this.pendingCharge(errand.id));
       if (pending) {
         // On its way, or its answer lost: nothing more until the payments run knows how it went.
-        if (!pending.checkoutUrl) return { outcome: { status: 'busy', inFlight: chargeInFlight(pending) } };
+        if (!pending.checkoutUrl) {
+          const inFlight = chargeInFlight(pending);
+          return { outcome: { status: 'busy', inFlight, acceptingAgentId: pending.acceptingAgentId } };
+        }
         // Waiting for the customer to confirm with their bank: the same one, while they are here for it and it is
         // for the same thing (a different tip, say, is a new charge).
         if (
@@ -234,6 +240,7 @@ export class ErrandPaymentsService {
           amountKobo: input.amountKobo,
           errandId: errand.id,
           cardId: card.id,
+          acceptingAgentId: input.acceptingAgentId ?? null,
         })
         .returning();
       return { payment: payment!, card, via };

@@ -223,6 +223,8 @@ interface FundingChoice {
   pay?: PayChoice;
   event?: string;
   data?: Record<string, unknown>;
+  /** The agent accepting, when the customer isn't there: what is charged is for them. */
+  agentId?: string;
 }
 
 @Injectable()
@@ -1216,7 +1218,8 @@ export class ErrandsService implements OnModuleInit {
     const { settings: live } = await this.countries.currentSettings(auth.countryCode);
     // An agent accepting is the one time the customer isn't there for their card.
     const payer = paid ? 'paid' : input.event === 'accept' && auth.app === 'agent' ? 'absent' : 'customer';
-    const how = { pay: input.pay, event: input.event, data: input.data };
+    const agentId = payer === 'absent' ? auth.userId : undefined;
+    const how = { pay: input.pay, event: input.event, data: input.data, agentId };
     const outcome = await this.withFunding(errandId, payer, how, () =>
       this.db.transaction(async (tx) => {
         const [errand] = await tx.select().from(errands).where(eq(errands.id, errandId)).for('update');
@@ -1335,6 +1338,7 @@ export class ErrandsService implements OnModuleInit {
         seen: need.seen,
         present: payer === 'customer',
         cardId: choice.cardId,
+        acceptingAgentId: how.agentId,
       });
       if (outcome.status === 'paid' || outcome.status === 'changed') return;
       if (outcome.status === 'declined' && payer === 'absent') {
@@ -1343,8 +1347,14 @@ export class ErrandsService implements OnModuleInit {
         throw conflict('customer_payment_failed', "The customer's payment didn't go through. Try another errand.");
       }
       // Another agent is accepting it, its card being charged for them: the first to be paid for wins
-      // (docs/matching.md, M7). One whose answer was lost is still being paid, and the errand may yet be free.
-      if (outcome.status === 'busy' && outcome.inFlight && payer === 'absent') {
+      // (docs/matching.md, M7). This agent's own accept asked again, or a charge whose answer was lost, is being
+      // paid: the errand may yet be theirs, or free.
+      if (
+        outcome.status === 'busy' &&
+        outcome.inFlight &&
+        payer === 'absent' &&
+        outcome.acceptingAgentId !== how.agentId
+      ) {
         throw conflict('errand_taken', 'This errand was taken');
       }
       throw chargeRefusal(outcome);

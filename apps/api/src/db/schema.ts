@@ -1242,6 +1242,11 @@ export const payments = pgTable(
      * then, a pending charge is on its way for whoever asked for it.
      */
     unansweredAt: timestamp('unanswered_at', { withTimezone: true }),
+    /**
+     * For a card charge made as an agent accepts: that agent. While it is on its way, another agent accepting is told
+     * the errand was taken, and this one that it is being paid.
+     */
+    acceptingAgentId: uuid('accepting_agent_id').references(() => users.id),
     createdAt: createdAt(),
     completedAt: timestamp('completed_at', { withTimezone: true }),
   },

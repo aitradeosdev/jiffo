@@ -415,6 +415,8 @@ describe('errands paid with a saved card', () => {
     await expect.poll(async () => (await paymentsFor(errand.id)).length).toBe(1);
     // The first to be paid for wins (docs/matching.md, M7): the other is told at once, and nothing is charged for them.
     expect((await act(t, second, errand.id, 'accept', {}, 409)).error.code).toBe('errand_taken');
+    // The same agent tapping again (or their app asking again) is told it is being paid for: it may well be theirs.
+    expect((await act(t, first, errand.id, 'accept', {}, 409)).error.code).toBe('errand_being_paid');
     answer();
     await winning;
     expect(await errandRow(errand.id)).toMatchObject({ status: 'accepted', agentId: first.userId });

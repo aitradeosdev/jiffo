@@ -1,5 +1,5 @@
 {
-  "id": "dd752657-d4ee-4211-ab4e-f99a27bd8f01",
+  "id": "b87b9391-f8e8-481d-a4c4-69382f85e212",
   "prevId": "d26cfd86-e002-4907-841d-0b0e7a8789e0",
   "version": "7",
   "dialect": "postgresql",
@@ -6174,6 +6174,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "accepting_agent_id": {
+          "name": "accepting_agent_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -6338,6 +6344,15 @@
           "tableFrom": "payments",
           "tableTo": "payment_cards",
           "columnsFrom": ["card_id"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "payments_accepting_agent_id_users_id_fk": {
+          "name": "payments_accepting_agent_id_users_id_fk",
+          "tableFrom": "payments",
+          "tableTo": "users",
+          "columnsFrom": ["accepting_agent_id"],
           "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
