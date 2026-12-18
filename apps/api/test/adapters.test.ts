@@ -172,6 +172,19 @@ describe('Paystack payments', () => {
     });
   });
 
+  it("counts a checkout nobody has paid yet (Paystack's abandoned) as pending, not declined", async () => {
+    let answer = 'abandoned';
+    const { impl } = fakeFetch(() => ok({ status: answer, amount: 5_000, fees: 0, currency: 'NGN' }));
+    const paystack = new PaystackPaymentsAdapter('sk', 'https://api.example.test', impl);
+    expect((await paystack.verifyPayment('jc-1')).status).toBe('pending');
+    answer = 'ongoing';
+    expect((await paystack.verifyPayment('jc-1')).status).toBe('pending');
+    answer = 'failed';
+    expect((await paystack.verifyPayment('jc-1')).status).toBe('failed');
+    answer = 'reversed';
+    expect((await paystack.verifyPayment('jc-1')).status).toBe('failed');
+  });
+
   it('starts a card payment on the hosted checkout, cards only, coming back to our page', async () => {
     const { impl, calls } = fakeFetch(() =>
       ok({ authorization_url: 'https://checkout.paystack.com/abc', access_code: 'abc', reference: 'jc-1' }),
@@ -1334,12 +1347,16 @@ describe('Flutterwave payments', () => {
         { id: 258505, amount_refunded: 50, status: 'completed-mpgs', transaction_id: 288200108 },
         { id: 258506, amount_refunded: 20.5, status: 'pending', transaction_id: 288200108 },
         { id: 258507, amount_refunded: 50, status: 'pending', transaction_id: 1 },
+        // Flutterwave's refund call names the payment tx_id instead: read either way.
+        { id: 258508, amount_refunded: 50, status: 'completed', tx_id: 288200108 },
+        { id: 258509, amount_refunded: 50, status: 'completed' },
       ]),
     );
     const flw = make(impl);
     expect(await flw.listRefunds({ reference: 'jc-1', providerId: '288200108' })).toEqual([
       { refundId: '258505', amountKobo: 5_000, status: 'processed' },
       { refundId: '258506', amountKobo: 2_050, status: 'pending' },
+      { refundId: '258508', amountKobo: 5_000, status: 'processed' },
     ]);
     expect(calls[0]!.url).toBe('https://api.flutterwave.test/v3/refunds?id=288200108');
     await expect(flw.listRefunds({ reference: 'jc-1', providerId: null })).rejects.toThrow(/id/);

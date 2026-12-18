@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { brandName, cardLabel, cardNote, checkOutcome, settleCheck, type ConfirmResult, type SavedCard } from './cards';
+import { ApiError } from '../api/client';
+import {
+  brandName,
+  cardLabel,
+  cardNote,
+  checkOutcome,
+  repeatsCheck,
+  settleCheck,
+  type ConfirmResult,
+  type SavedCard,
+} from './cards';
 
 const visa: SavedCard = {
   id: 'c1',
@@ -64,6 +74,16 @@ describe('saved cards', () => {
     ).toBe(
       'You already have as many cards saved as you can. Remove one, then add this one again. The ₦50 is on its way back.',
     );
+  });
+
+  it('asks for the same checkout again only when no answer came, or it is still opening', () => {
+    expect(repeatsCheck(new ApiError(0, 'network_error', 'Check your connection and try again'))).toBe(true);
+    expect(repeatsCheck(new ApiError(409, 'card_check_in_progress', 'Still opening the checkout'))).toBe(true);
+    // Any other answer was final for that request: asking it again would only bring the same answer back.
+    expect(repeatsCheck(new ApiError(503, 'payments_unavailable', 'Payments are not reachable'))).toBe(false);
+    expect(repeatsCheck(new ApiError(500, 'error', 'Something went wrong'))).toBe(false);
+    expect(repeatsCheck(new ApiError(429, 'too_many_card_checks', 'Too many cards tried today'))).toBe(false);
+    expect(repeatsCheck(new Error('boom'))).toBe(false);
   });
 
   it('asks again a few times while the payment page is still finishing', async () => {

@@ -14,6 +14,7 @@ import {
   cardLabel,
   cardNote,
   checkOutcome,
+  repeatsCheck,
   settleCheck,
   type CardCheck,
   type ConfirmResult,
@@ -88,10 +89,17 @@ export default function PaymentMethods() {
     setError(null);
     setOutcome(null);
     try {
-      const check = await api.post<CardCheck>('/v1/payment-methods/cards', {
-        returnTo: returnUrl(),
-        requestId: requestId.current,
-      });
+      let check: CardCheck;
+      try {
+        check = await api.post<CardCheck>('/v1/payment-methods/cards', {
+          returnTo: returnUrl(),
+          requestId: requestId.current,
+        });
+      } catch (e) {
+        // An answer uses the key up. With none, or while the page is still opening, the next tap asks the same.
+        if (!repeatsCheck(e)) requestId.current = Crypto.randomUUID();
+        throw e;
+      }
       requestId.current = Crypto.randomUUID();
       if (Platform.OS === 'web') {
         await WebBrowser.openBrowserAsync(check.checkoutUrl);

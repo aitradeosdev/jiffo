@@ -20,9 +20,18 @@ const CHECK_EVERY_MS = 6 * HOUR_MS;
 const SLOW_AFTER_MS = 14 * DAY_MS;
 /** Refunds sent, or asked about, in one run. */
 const BATCH = 50;
+/** Provider answers that mean "not now" rather than "no": the refund is asked for again later. */
+const NOT_NOW = new Set([401, 403, 408, 425, 429]);
 
 type RefundRow = typeof refunds.$inferSelect;
 type PaymentRow = typeof payments.$inferSelect;
+
+/**
+ * Whether one of a payment's refunds is being handed over right now. It may not have its id yet, so what the
+ * provider lists can't be told apart from it: nothing is taken over until the next news or run.
+ */
+const isSending = (open: RefundRow[]) =>
+  open.some((r) => r.status === 'requested' && r.sendingUntil !== null && r.sendingUntil > new Date());
 
 /**
  * Money going back to customers through the provider that took it, to wherever it came from. Until the
@@ -42,14 +51,27 @@ export class RefundsService {
     private readonly countries: CountriesService,
   ) {}
 
-  /** The recurring run: sends refunds still waiting, and asks after ones on their way whose news hasn't come. */
+  /**
+   * The recurring run: sends refunds still waiting, asks after ones on their way whose news hasn't come, and
+   * now and then looks at the provider for ones it turned down, in case one was made for them after all. Only
+   * refunds whose provider can be asked are taken: those left with one whose keys are gone wait for them.
+   */
   async run() {
     const now = new Date();
+    const setUp = this.providers.namesSetUp('payments');
+    if (setUp.length === 0) return;
     const waiting = await this.db
       .select({ id: refunds.id })
       .from(refunds)
-      .where(and(eq(refunds.status, 'requested'), or(isNull(refunds.sendingUntil), lt(refunds.sendingUntil, now))))
-      .orderBy(asc(refunds.createdAt))
+      .where(
+        and(
+          eq(refunds.status, 'requested'),
+          inArray(refunds.provider, setUp),
+          or(isNull(refunds.sendingUntil), lt(refunds.sendingUntil, now)),
+        ),
+      )
+      // The least tried first: one the provider keeps putting off doesn't hold up the rest.
+      .orderBy(asc(refunds.attempts), asc(refunds.createdAt))
       .limit(BATCH);
     for (const { id } of waiting) {
       await this.send(id).catch((error: Error) => this.logger.warn(`Refund ${id} not sent: ${error.message}`));
@@ -59,16 +81,16 @@ export class RefundsService {
       .from(refunds)
       .where(
         and(
-          eq(refunds.status, 'pending'),
+          inArray(refunds.status, ['pending', 'failed']),
+          inArray(refunds.provider, setUp),
           or(isNull(refunds.checkedAt), lt(refunds.checkedAt, new Date(now.getTime() - CHECK_EVERY_MS))),
         ),
       )
       .orderBy(sql`${refunds.checkedAt} asc nulls first`)
       .limit(BATCH);
     for (const refund of due) {
-      await this.check(refund).catch((error: Error) =>
-        this.logger.warn(`Refund ${refund.id} not checked: ${error.message}`),
-      );
+      const work = refund.status === 'pending' ? this.check(refund) : this.lookFor(refund);
+      await work.catch((error: Error) => this.logger.warn(`Refund ${refund.id} not checked: ${error.message}`));
     }
   }
 
@@ -125,11 +147,16 @@ export class RefundsService {
       });
     } catch (error) {
       const message = (error as Error).message;
-      const refused = error instanceof PaymentsProviderError && error.status >= 400 && error.status < 500;
+      const refused =
+        error instanceof PaymentsProviderError &&
+        error.status >= 400 &&
+        error.status < 500 &&
+        !NOT_NOW.has(error.status);
       // Refused on the first try: the provider never made it, and won't. A person takes it from here.
       if (refused && attempt === 1) return this.fail(refund.id, message);
-      // Refused after a try whose answer was lost, and that try isn't to be found: it may still be why.
-      if (refused) await this.unclear(refund, payment, message);
+      // Refused after a try whose answer was lost, and that try isn't to be found: it may still be why. It is
+      // not asked for again; a person checks, and a refund the provider shows for it later closes it.
+      if (refused) return this.fail(refund.id, message, 'unclear');
       // Otherwise left as requested: the next run looks for it at the provider, then asks again.
       this.logger.warn(`Refund ${refund.id} not sent yet: ${message}`);
       return;
@@ -188,14 +215,29 @@ export class RefundsService {
       .from(refunds)
       .where(and(eq(refunds.paymentId, payment.id), inArray(refunds.status, ['requested', 'pending', 'failed'])))
       .orderBy(asc(refunds.createdAt));
-    // One being handed over right now may not have its id yet: what the provider lists can't be told apart
-    // from it, so nothing is taken over until the next news or run.
-    const sending = open.some((r) => r.status === 'requested' && r.sendingUntil && r.sendingUntil > new Date());
+    const sending = isSending(open);
     for (const refund of open) {
       if (refund.status === 'pending' && refund.providerRefundId) await this.check(refund, via);
       else if (refund.status === 'requested' && refund.attempts > 0) await this.send(refund.id);
       else if (refund.status === 'failed' && !sending) await this.adopt(refund, payment, via);
     }
+  }
+
+  /**
+   * A refund the provider turned down, looked for at the provider now and then: one made for it after all
+   * (by finance in the dashboard, or by a try whose answer was lost) closes it, even if that news never came.
+   */
+  private async lookFor(refund: RefundRow) {
+    const via = this.providers.named('payments', refund.provider);
+    if (!via) return;
+    await this.db.update(refunds).set({ checkedAt: new Date() }).where(eq(refunds.id, refund.id));
+    const payment = await this.paymentOf(refund.paymentId);
+    const open = await this.db
+      .select()
+      .from(refunds)
+      .where(and(eq(refunds.paymentId, payment.id), eq(refunds.status, 'requested')));
+    if (isSending(open)) return;
+    await this.adopt(refund, payment, via);
   }
 
   /** Asks the provider where a refund on its way is. */
@@ -247,10 +289,12 @@ export class RefundsService {
   }
 
   /**
-   * The provider couldn't give it back. It is still owed to the customer, so nothing moves: finance refunds it
-   * by hand in the provider's dashboard, and the provider's news of that refund closes this one.
+   * The provider couldn't give it back. It is still owed to the customer, so nothing moves and it isn't asked
+   * for again: finance refunds it by hand in the provider's dashboard, and that refund, once the provider shows
+   * it, closes this one. `unclear`: refused on a retry after an earlier try whose answer was lost, which the
+   * provider doesn't list but may still have made, so finance checks before refunding.
    */
-  private async fail(refundId: string, reason: string) {
+  private async fail(refundId: string, reason: string, how: 'refused' | 'unclear' = 'refused') {
     const [failed] = await this.db
       .update(refunds)
       .set({ status: 'failed', failureReason: reason, completedAt: new Date() })
@@ -258,23 +302,16 @@ export class RefundsService {
       .returning();
     if (!failed) return;
     const payment = await this.paymentOf(failed.paymentId);
+    const amount = formatNaira(failed.amountKobo);
     await this.alerts.raise({
       countryCode: failed.countryCode,
-      kind: 'refund_failed',
+      kind: how === 'unclear' ? 'refund_unclear' : 'refund_failed',
       dedupeKey: failed.id,
-      message: `${failed.provider} couldn't give back ${formatNaira(failed.amountKobo)} from payment ${payment.reference}: ${reason}. It is still owed to the customer. Refund it in the ${failed.provider} dashboard; Jiffo closes this once ${failed.provider} reports that refund.`,
+      message:
+        how === 'unclear'
+          ? `${failed.provider} refused to give back ${amount} from payment ${payment.reference} on a retry (${reason}), and doesn't list the earlier try, which may have gone through all the same. Check the payment in the ${failed.provider} dashboard, and refund it there if nothing went back; Jiffo closes this once ${failed.provider} shows a refund for it.`
+          : `${failed.provider} couldn't give back ${amount} from payment ${payment.reference}: ${reason}. It is still owed to the customer. Refund it in the ${failed.provider} dashboard; Jiffo closes this once ${failed.provider} shows that refund.`,
       data: { refundId: failed.id, paymentId: failed.paymentId, reference: payment.reference, reason },
-    });
-  }
-
-  /** A refund refused on a retry that may already have been made: a person checks before anything else. */
-  private async unclear(refund: RefundRow, payment: PaymentRow, reason: string) {
-    await this.alerts.raise({
-      countryCode: refund.countryCode,
-      kind: 'refund_unclear',
-      dedupeKey: refund.id,
-      message: `A refund of ${formatNaira(refund.amountKobo)} from payment ${payment.reference} was refused on a retry (${reason}), and ${refund.provider} doesn't list it. Check the payment in the dashboard.`,
-      data: { refundId: refund.id, paymentId: refund.paymentId, reference: payment.reference, reason },
     });
   }
 

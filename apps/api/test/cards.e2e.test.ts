@@ -11,6 +11,7 @@ import {
   refunds,
   settingsVersions,
 } from '../src/db/schema';
+import { PaymentsProviderError } from '../src/adapters/payments';
 import { returnAllowed } from '../src/money/cards.service';
 import { ReconciliationService } from '../src/money/reconciliation.service';
 import { adminAs, approved, createTestApp, deliverWebhook, signIn, type Person, type TestApp } from './helpers';
@@ -297,6 +298,31 @@ describe('saved cards', () => {
     expect((await addCard(customer, { last4: '3333' })).card).toMatchObject({ last4: '3333', isDefault: true });
   });
 
+  it('takes a card added again with its new expiry, and charges it with the newest token', async () => {
+    const customer = await signIn(t, 'customer');
+    // Paystack's signature belongs to the card number, so a renewed card with the same number keeps it.
+    const old = await addCard(customer, { fingerprint: 'SIG_RENEWED', expMonth: 1, expYear: 2020 });
+    expect(old.card).toMatchObject({ expired: true });
+    const tokenOf = async (id: string) =>
+      (await t.db.select({ token: paymentCards.token }).from(paymentCards).where(eq(paymentCards.id, id)))[0]!.token;
+    const before = await tokenOf(old.card.id);
+    const renewed = await addCard(customer, {
+      fingerprint: 'SIG_RENEWED',
+      expMonth: 6,
+      expYear: 2031,
+      bank: 'New Bank',
+    });
+    expect(renewed.card).toMatchObject({
+      id: old.card.id,
+      expMonth: 6,
+      expYear: 2031,
+      bank: 'New Bank',
+      expired: false,
+    });
+    expect(await cardsOf(customer)).toHaveLength(1);
+    expect(await tokenOf(old.card.id)).not.toBe(before);
+  });
+
   it('shows a card that has run out as expired', async () => {
     const customer = await signIn(t, 'customer');
     const { card } = await addCard(customer);
@@ -317,7 +343,7 @@ describe('saved cards', () => {
     expect((await start(other, { requestId }).expect(201)).body).toEqual(first.body);
     // One the provider couldn't open tried no card, and doesn't count.
     vi.spyOn(t.payments, 'startCardPayment').mockRejectedValueOnce(new Error('ETIMEDOUT'));
-    await start(other).expect(500);
+    expect((await start(other).expect(503)).body.error.code).toBe('payments_unavailable');
     for (let i = 0; i < 4; i++) await start(other).expect(201);
     const busy = await start(other).expect(429);
     expect(busy.body.error.code).toBe('too_many_card_checks');
@@ -404,6 +430,122 @@ describe('saved cards', () => {
       await t.jobs.run('payments.retry');
       expect(await refundOf(reference)).toMatchObject({ status: 'pending', attempts: 2 });
       expect(atProvider(reference)).toHaveLength(1);
+    });
+
+    it('tries again when the provider only says not now', async () => {
+      const customer = await signIn(t, 'customer');
+      for (const status of [429, 401, 408]) {
+        vi.spyOn(t.payments, 'refund').mockRejectedValueOnce(new PaymentsProviderError(status, 'Try again later'));
+        const { reference } = await addCard(customer, { last4: `0${status}` });
+        expect(await refundOf(reference)).toMatchObject({ status: 'requested', attempts: 1 });
+        await t.jobs.run('payments.retry');
+        expect(await refundOf(reference)).toMatchObject({ status: 'pending', attempts: 2 });
+      }
+    });
+
+    it('stops asking when a retry is refused, and has finance check what happened', async () => {
+      const customer = await signIn(t, 'customer');
+      t.payments.unreachableNextRefund = true;
+      const { reference } = await addCard(customer);
+      t.payments.rejectNextRefund = 'Transaction is under dispute';
+      await t.jobs.run('payments.retry');
+      const refund = await refundOf(reference);
+      expect(refund).toMatchObject({ status: 'failed', attempts: 2, failureReason: 'Transaction is under dispute' });
+      expect((await alerts('refund_unclear')).some((a) => a.data.refundId === refund.id)).toBe(true);
+      expect((await alerts('refund_failed')).some((a) => a.data.refundId === refund.id)).toBe(false);
+
+      // Never asked for again by itself: a person decides.
+      const asked = vi.spyOn(t.payments, 'refund');
+      await t.jobs.run('payments.retry');
+      expect(asked).not.toHaveBeenCalled();
+      expect(await refundOf(reference)).toMatchObject({ status: 'failed', attempts: 2 });
+    });
+
+    it("finds the refund finance makes by hand, even when the provider's news of it is lost", async () => {
+      const customer = await signIn(t, 'customer');
+      t.payments.rejectNextRefund = 'Transaction has been fully reversed';
+      const { reference } = await addCard(customer);
+      const refund = await refundOf(reference);
+      expect(refund.status).toBe('failed');
+      const listed = vi.spyOn(t.payments, 'listRefunds');
+      const lookedFor = () => listed.mock.calls.filter(([asked]) => asked.reference === reference).length;
+      await t.jobs.run('payments.retry');
+      expect(lookedFor()).toBe(1);
+      // Looked for only now and then.
+      await t.jobs.run('payments.retry');
+      expect(lookedFor()).toBe(1);
+
+      const byHand = await t.payments.refund({ reference, amountKobo: 5_000 });
+      t.payments.settleRefund(byHand.refundId, 'processed');
+      await t.db
+        .update(refunds)
+        .set({ checkedAt: new Date(Date.now() - DAY_MS) })
+        .where(eq(refunds.id, refund.id));
+      await t.jobs.run('payments.retry');
+      expect(await refundOf(reference)).toMatchObject({ status: 'processed', providerRefundId: byHand.refundId });
+      expect(await journal(`refund:${refund.id}`)).toEqual({ refunds_in_transit: 5_000, provider_cash: -5_000 });
+    });
+
+    it('keeps going past refunds and checkouts whose provider is no longer set up', async () => {
+      const customer = await signIn(t, 'customer');
+      const earlier = await signIn(t, 'customer');
+      const long = (hours: number) => new Date(Date.now() - hours * HOUR_MS);
+      // More checkouts and refunds than one run takes, older than everything else, with a provider whose keys
+      // are gone.
+      const gone = await t.db
+        .insert(payments)
+        .values(
+          Array.from({ length: 102 }, (_, i) => ({
+            userId: earlier.userId,
+            countryCode: 'NG',
+            provider: 'gone',
+            reference: `jc-gone-${randomUUID()}`,
+            email: 'gone@customers.jiffoapp.com',
+            purpose: 'card_check' as const,
+            method: 'checkout' as const,
+            amountKobo: 5_000,
+            status: i < 51 ? ('pending' as const) : ('failed' as const),
+            createdAt: long(10),
+          })),
+        )
+        .returning();
+      await t.db.insert(refunds).values(
+        gone
+          .filter((p) => p.status === 'failed')
+          .map((p) => ({
+            paymentId: p.id,
+            userId: earlier.userId,
+            countryCode: 'NG',
+            provider: 'gone',
+            amountKobo: 5_000,
+            reason: 'card_check',
+            createdAt: long(10),
+          })),
+      );
+      try {
+        t.payments.unreachableNextRefund = true;
+        const sent = await addCard(customer);
+        const unpaid = (await start(customer).expect(201)).body.reference as string;
+        await t.db
+          .update(payments)
+          .set({ createdAt: long(2) })
+          .where(eq(payments.reference, unpaid));
+        await t.jobs.run('payments.retry');
+        expect(await refundOf(sent.reference)).toMatchObject({ status: 'pending', attempts: 2 });
+        expect(await paymentOf(unpaid)).toMatchObject({ status: 'failed', failureReason: 'not_paid' });
+
+        // A checkout with nobody to ask is closed all the same once it is a week old.
+        const old = gone.find((p) => p.status === 'pending')!;
+        await t.db
+          .update(payments)
+          .set({ createdAt: new Date(Date.now() - 8 * DAY_MS) })
+          .where(eq(payments.id, old.id));
+        await t.jobs.run('payments.retry');
+        expect(await paymentOf(old.reference)).toMatchObject({ status: 'failed', failureReason: 'not_paid' });
+      } finally {
+        await t.db.delete(refunds).where(eq(refunds.provider, 'gone'));
+        await t.db.delete(payments).where(eq(payments.provider, 'gone'));
+      }
     });
 
     it('never gives the money back twice when an answer is lost', async () => {

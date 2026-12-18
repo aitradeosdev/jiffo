@@ -367,12 +367,9 @@ export class PaystackPaymentsAdapter implements PaymentsAdapter {
       currency: string;
       authorization?: PaystackAuthorization | null;
     }>('GET', `/transaction/verify/${encodeURIComponent(reference)}`);
+    // Abandoned is Paystack's word for a checkout nobody has paid yet, which can still be paid: pending.
     const status =
-      data.status === 'success'
-        ? 'success'
-        : ['failed', 'abandoned', 'reversed'].includes(data.status)
-          ? 'failed'
-          : 'pending';
+      data.status === 'success' ? 'success' : ['failed', 'reversed'].includes(data.status) ? 'failed' : 'pending';
     return {
       status,
       amountKobo: data.amount,
@@ -1046,10 +1043,19 @@ export class FlutterwavePaymentsAdapter implements PaymentsAdapter {
       throw new Error(`Flutterwave needs its own id for payment ${input.reference} to list its refunds`);
     }
     const data = await this.call<
-      Array<{ id: number | string; amount_refunded: number | string; status: string; transaction_id: number | string }>
+      Array<{
+        id: number | string;
+        amount_refunded: number | string;
+        status: string;
+        transaction_id?: number | string;
+        tx_id?: number | string;
+      }>
     >('GET', `/v3/refunds?id=${encodeURIComponent(input.providerId)}`);
+    // The list names the payment transaction_id, the refund call tx_id: either is read. Should the lookup
+    // miss one all the same, asking again is refused (nothing is given back twice past the payment's amount),
+    // and a person is asked to check.
     return (data ?? [])
-      .filter((r) => String(r.transaction_id) === input.providerId)
+      .filter((r) => String(r.transaction_id ?? r.tx_id) === input.providerId)
       .map((r) => ({
         refundId: String(r.id),
         amountKobo: toKobo(r.amount_refunded),

@@ -2,6 +2,7 @@
  * Saved cards, as the API shows them: never what charges a card, only its brand, last four digits and expiry.
  * Plain TypeScript, so it runs in tests without React Native.
  */
+import { ApiError } from '../api/client';
 import { naira } from '../money';
 
 export interface SavedCard {
@@ -88,6 +89,14 @@ export function checkOutcome(
     text: "We're waiting to hear from the payment page. If you paid, your card shows here in a minute.",
   };
 }
+
+/**
+ * Whether the next tap of Add repeats a request that went wrong, with the same key (one checkout), or asks
+ * afresh: repeated only when no answer came, or the first is still opening the page. Any other answer was
+ * final for that key, and repeating it would only bring the same answer back.
+ */
+export const repeatsCheck = (error: unknown) =>
+  error instanceof ApiError && (error.status === 0 || error.code === 'card_check_in_progress');
 
 const TRIES = 4;
 const EVERY_MS = 2_000;

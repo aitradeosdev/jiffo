@@ -159,7 +159,8 @@ export class CardsService {
         .update(payments)
         .set({ status: 'failed', failureReason: CHECKOUT_FAILED, completedAt: new Date() })
         .where(eq(payments.id, claimed.row.id));
-      throw error;
+      this.logger.warn(`Checkout for ${reference} not opened: ${(error as Error).message}`);
+      throw unavailable('payments_unavailable', 'Payments are not reachable right now. Try again shortly.');
     }
     const [row] = await this.db
       .update(payments)

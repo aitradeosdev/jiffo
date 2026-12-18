@@ -1,5 +1,5 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { and, asc, count, eq, isNull, lt, sql } from 'drizzle-orm';
+import { and, asc, count, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import { DB, type Db, type Tx } from '../db/database.module';
 import { paymentCards, payments, refunds } from '../db/schema';
 import type { CardDetails, PaymentStatus } from '../adapters/payments';
@@ -128,7 +128,23 @@ export class PaymentsService {
       .select({ id: paymentCards.id })
       .from(paymentCards)
       .where(and(active, eq(paymentCards.provider, payment.provider), eq(paymentCards.fingerprint, card.fingerprint)));
-    if (same) return { cardId: same.id, reason: null };
+    if (same) {
+      // The same card again: what the provider gave this time is kept, such as a renewed card's new expiry, and
+      // the newest token, which is the one that charges it.
+      await tx
+        .update(paymentCards)
+        .set({
+          token: card.token,
+          brand: card.brand,
+          last4: card.last4,
+          expMonth: card.expMonth,
+          expYear: card.expYear,
+          ...(card.bank ? { bank: card.bank } : {}),
+          email: payment.email,
+        })
+        .where(eq(paymentCards.id, same.id));
+      return { cardId: same.id, reason: null };
+    }
     const [held] = await tx
       .select({ n: count(), defaults: sql<number>`count(*) filter (where ${paymentCards.isDefault})::int` })
       .from(paymentCards)
@@ -159,10 +175,21 @@ export class PaymentsService {
    * after that is still recorded when the provider's news of it comes.
    */
   async closeUnpaid() {
+    const now = Date.now();
+    const giveUp = lt(payments.createdAt, new Date(now - GIVE_UP_AFTER_MS));
+    const setUp = this.providers.namesSetUp('payments');
     const stale = await this.db
       .select()
       .from(payments)
-      .where(and(eq(payments.status, 'pending'), lt(payments.createdAt, new Date(Date.now() - CLOSE_UNPAID_AFTER_MS))))
+      .where(
+        and(
+          eq(payments.status, 'pending'),
+          lt(payments.createdAt, new Date(now - CLOSE_UNPAID_AFTER_MS)),
+          // One with a provider whose keys are gone can't be asked: it waits to be closed anyway once it is old,
+          // without holding up the rest.
+          setUp.length > 0 ? or(inArray(payments.provider, setUp), giveUp) : giveUp,
+        ),
+      )
       .orderBy(asc(payments.createdAt))
       .limit(BATCH);
     for (const payment of stale) {
