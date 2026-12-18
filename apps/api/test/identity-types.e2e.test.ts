@@ -4,19 +4,10 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { SmileIdIdentityAdapter } from '../src/adapters/identity-providers';
 import type { IdType } from '@jiffo/shared';
-import { agentApplications, customerVerifications, providerSettings, settingsVersions } from '../src/db/schema';
+import { agentApplications, providerSettings, settingsVersions } from '../src/db/schema';
 import { ProvidersService } from '../src/providers/providers.service';
 import { APP_CONFIG, type AppConfig } from '../src/config/app-config';
-import {
-  adminAs,
-  createTestApp,
-  errandBody,
-  signIn,
-  type Person,
-  type TestApp,
-  approved,
-  switchProvider,
-} from './helpers';
+import { adminAs, createTestApp, signIn, type TestApp, approved, switchProvider } from './helpers';
 
 /** An ID number that is new on every run, ending in the fake provider's code for the path wanted. */
 const unique = (prefix: string, length: number, ending = '4567') =>
@@ -24,7 +15,7 @@ const unique = (prefix: string, length: number, ending = '4567') =>
     .slice(-(length - prefix.length - 4))
     .padStart(length - prefix.length - 4, '0')}${ending}`;
 
-describe('identity checks: ID types, and customers', () => {
+describe('identity checks: ID types', () => {
   let t: TestApp;
   let owner: Awaited<ReturnType<typeof adminAs>>;
   let original: { version: number; settings: { identity: Record<string, unknown> } };
@@ -59,81 +50,6 @@ describe('identity checks: ID types, and customers', () => {
       ).status,
     ).toBe(200);
   }
-
-  const me = (who: Person) => request(t.http).get('/v1/me/identity').set(who.headers);
-  const start = (who: Person, body: object) =>
-    request(t.http)
-      .post('/v1/me/identity')
-      .set(who.headers)
-      .send({ consent: true, ...body });
-  const finish = (who: Person) => request(t.http).post('/v1/me/identity/finish').set(who.headers);
-  async function customer() {
-    const who = await signIn(t, 'customer', { unverified: true });
-    await request(t.http).patch('/v1/me').set(who.headers).send({ lastName: 'Okafor' }).expect(200);
-    return who;
-  }
-
-  it('keeps money and errands closed until a customer is verified, then opens them', async () => {
-    const who = await customer();
-    expect((await me(who).expect(200)).body).toMatchObject({
-      status: 'none',
-      flow: 'numbers',
-      // A customer gives their NIN or BVN and takes a selfie; documents are for agents.
-      idTypes: [
-        { key: 'nin', name: 'NIN slip or card' },
-        { key: 'bvn', name: 'BVN' },
-      ],
-    });
-    await request(t.http)
-      .post('/v1/wallet/deposits')
-      .set(who.headers)
-      .send({ amountKobo: 500_000 })
-      .expect(403)
-      .expect(/identity_required/);
-    await request(t.http)
-      .post('/v1/errands')
-      .set(who.headers)
-      .send(errandBody())
-      .expect(403)
-      .expect(/identity_required/);
-
-    // A document isn't how customers verify, and a number that isn't a BVN's.
-    await start(who, { idType: 'passport', idNumber: 'A12345678' })
-      .expect(400)
-      .expect(/invalid_id_type/);
-    await start(who, { idType: 'bvn', idNumber: '12' })
-      .expect(400)
-      .expect(/invalid_id/);
-    const bvn = unique('2', 11);
-    await start(who, { idType: 'bvn', idNumber: bvn }).expect(200);
-    expect((await finish(who).expect(200)).body).toEqual({ status: 'verified', outcome: 'passed' });
-    const view = (await me(who).expect(200)).body;
-    expect(view).toMatchObject({
-      status: 'verified',
-      idType: 'bvn',
-      legalName: 'ADA OKAFOR',
-      startedFlow: 'numbers',
-    });
-    expect(view.checks.map((c: { key: string }) => c.key)).toEqual(['bvn', 'selfie', 'age']);
-    const [row] = await t.db.select().from(customerVerifications).where(eq(customerVerifications.userId, who.userId));
-    expect(row!.idFingerprint).toMatch(/^[0-9a-f]{64}$/);
-    expect(JSON.stringify(row)).not.toContain(bvn);
-    await request(t.http).post('/v1/wallet/deposits').set(who.headers).send({ amountKobo: 500_000 }).expect(201);
-    await start(who, { idType: 'nin', idNumber: '12345674567' })
-      .expect(409)
-      .expect(/already_verified/);
-
-    // A second account on the same BVN goes to support; someone under 18 doesn't pass.
-    const second = await customer();
-    await start(second, { idType: 'bvn', idNumber: bvn }).expect(200);
-    expect((await finish(second).expect(200)).body.status).toBe('review');
-    expect((await me(second)).body.checks).toContainEqual(
-      expect.objectContaining({ key: 'duplicate', outcome: 'review' }),
-    );
-    const young = await customer();
-    await start(young, { idType: 'nin', idNumber: unique('5', 11, '1818') }).expect(200);
-    expect((await finish(young).expect(200)).body.status).toBe('failed');
-  });
 
   it('offers agents the IDs admin accepts, with their BVN checked alongside', async () => {
     await identitySettings({ agentIdTypes: ['nin', 'drivers_licence'], requireBvnForAgents: true });
@@ -182,7 +98,7 @@ describe('identity checks: ID types, and customers', () => {
     await identitySettings({ agentIdTypes: ['nin', 'bvn'], requireBvnForAgents: true });
   });
 
-  it('refuses settings that give customers a document, or leave a side no ID the provider checks', async () => {
+  it('refuses settings that leave agents no ID the provider checks', async () => {
     const save = async (changes: Record<string, unknown>) => {
       const now = (await request(t.http).get('/v1/admin/settings?country=NG').set(owner.headers).expect(200)).body;
       const settings = structuredClone(now.settings);
@@ -194,18 +110,15 @@ describe('identity checks: ID types, and customers', () => {
           .send({ basedOn: now.version, settings, note: 'Trying ID settings' }),
       );
     };
-    const docs = await save({ customerIdTypes: ['nin', 'passport'] });
-    expect(docs.status).toBe(400);
-    expect(docs.body.error.issues[0]).toMatchObject({ path: 'identity.customerIdTypes' });
-    expect(docs.body.error.issues[0].message).toMatch(/ID documents are for agents/);
-    // A provider that doesn't check the BVN (the stand-in, made to check only the NIN and a licence):
-    // customers left with only the BVN couldn't verify.
+    // A provider that doesn't check the BVN (the stand-in, made to check only the NIN and a licence): agents
+    // left with only the BVN couldn't verify.
     const stand = t.app.get(ProvidersService).current('identity') as { idTypes: readonly IdType[] };
     const all = stand.idTypes;
     stand.idTypes = ['nin', 'drivers_licence'];
     try {
-      const none = await save({ customerIdTypes: ['bvn'] });
+      const none = await save({ agentIdTypes: ['bvn'], requireBvnForAgents: false });
       expect(none.status).toBe(400);
+      expect(none.body.error.issues[0]).toMatchObject({ path: 'identity.agentIdTypes' });
       expect(none.body.error.issues[0].message).toMatch(/The identity provider in use checks NIN slip or card/);
     } finally {
       stand.idTypes = all;
@@ -235,7 +148,7 @@ describe('identity checks: ID types, and customers', () => {
     expect(done.body.checks).toContainEqual(expect.objectContaining({ key: 'duplicate', outcome: 'review' }));
   });
 
-  it("with Smile ID, which can't check a BVN alongside, agents verify with their BVN; customers' results come home", async () => {
+  it("with Smile ID, which can't check a BVN alongside, agents verify with their BVN, and results come home", async () => {
     const panel = (method: 'put' | 'post', path: string) =>
       request(t.http)[method](`/v1/admin/providers${path}`).set(owner.headers);
     await panel('put', '/identity/smileid')
@@ -255,42 +168,9 @@ describe('identity checks: ID types, and customers', () => {
     const view = (await request(t.http).get('/v1/agent/application').set(agent.headers).expect(200)).body;
     expect(view).toMatchObject({ provider: 'Smile ID', identityFlow: 'hosted', idTypes: [{ key: 'bvn' }] });
 
-    // A customer's check started on Smile ID's page, and its result sent to the webhook.
-    const who = await customer();
-    expect((await me(who)).body.idTypes.map((i: { key: string }) => i.key)).toEqual(['nin', 'bvn']);
     const link = vi
       .spyOn(SmileIdIdentityAdapter.prototype, 'startIdentity')
       .mockImplementation(async ({ reference }) => ({ reference, url: `https://links.smile.test/${reference}` }));
-    const started = await start(who, { idType: 'nin' }).expect(200);
-    expect(link.mock.calls.at(-1)![0].request).toEqual({ role: 'customer', idType: 'nin', withBvn: false });
-    const reference = String(started.body.url).split('/').pop()!;
-    expect(reference).toMatch(/^cid-/);
-    vi.spyOn(
-      SmileIdIdentityAdapter.prototype as unknown as { jobStatus: () => Promise<object> },
-      'jobStatus',
-    ).mockResolvedValue({ status: 'clear', user_id: reference });
-    const timestamp = new Date().toISOString();
-    await request(t.http)
-      .post('/v1/webhooks/identity/smileid')
-      .set('content-type', 'application/json')
-      .set('response-timestamp', timestamp)
-      .set(
-        'response-signature',
-        createHmac('sha256', 'smile-key').update(`${timestamp}1234sid_request`).digest('base64'),
-      )
-      .set('smileid-job-id', 'job_9')
-      .send(
-        JSON.stringify({
-          partner_params: { user_id: reference },
-          id_fields: {
-            full_name: 'Ada Okafor',
-            date_of_birth: '1990-01-02',
-            id_number: unique('6', 11),
-          },
-        }),
-      )
-      .expect(200);
-    expect((await me(who)).body).toMatchObject({ status: 'verified', idType: 'nin', legalName: 'ADA OKAFOR' });
 
     // The agent's app of before sends no ID type: the only one on offer, the BVN, is meant.
     const agentStart = await request(t.http)
@@ -299,6 +179,8 @@ describe('identity checks: ID types, and customers', () => {
       .send({ consent: true })
       .expect(200);
     const agentRef = String(agentStart.body.url).split('/').pop()!;
+    expect(link.mock.calls.at(-1)![0].request).toEqual({ idType: 'bvn', withBvn: true });
+    expect(agentRef).toMatch(/^jid-/);
     vi.spyOn(
       SmileIdIdentityAdapter.prototype as unknown as { jobStatus: () => Promise<object> },
       'jobStatus',
@@ -322,11 +204,6 @@ describe('identity checks: ID types, and customers', () => {
     expect(app).toMatchObject({ identityIdType: 'bvn', identityOutcome: 'passed' });
     expect(app!.checks.map((c) => c.key)).toEqual(['bvn', 'selfie']);
     await identitySettings({ agentIdTypes: ['nin', 'bvn'], requireBvnForAgents: true });
-    // The page at the end sends a customer back to the customer app.
-    await request(t.http)
-      .get('/v1/identity/done?for=customer')
-      .expect(200)
-      .expect(/jiffo:\/\/identity-done/);
     await switchProvider(t, 'identity', null);
   });
 });

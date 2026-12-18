@@ -9,7 +9,6 @@ import { badRequest, forbidden, notFound, unauthorized } from '../common/errors'
 import { redact } from '../common/redact';
 import { ProvidersService } from '../providers/providers.service';
 import { DepositsService } from './deposits.service';
-import { FixedAccountsService } from './fixed-accounts.service';
 import { AlertsService } from '../alerts/alerts.service';
 import { APP_CONFIG, type AppConfig } from '../config/app-config';
 import { PayoutsService } from './payouts.service';
@@ -29,7 +28,6 @@ export class WebhooksController {
     private readonly providers: ProvidersService,
     private readonly deposits: DepositsService,
     private readonly payouts: PayoutsService,
-    private readonly fixedAccounts: FixedAccountsService,
     private readonly alerts: AlertsService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
@@ -110,9 +108,6 @@ export class WebhooksController {
         // provider delivers the webhook again later instead of it being kept as handled.
         if (deposit?.status === 'pending') throw new Error(`Deposit ${event.reference} not visible as paid yet`);
       }
-      // A transfer into a customer's own account number; recordFixedPayment throws while it isn't confirmed.
-      if (event.kind === 'fixed_deposit') await this.deposits.recordFixedPayment(provider, event.paymentRef);
-      if (event.kind === 'fixed_account') await this.fixedAccounts.refreshByProviderRef(provider, event.providerRef);
       if (event.kind === 'transfer') await this.payouts.sync(event.reference);
     } catch (error) {
       const message = (error as Error).message;

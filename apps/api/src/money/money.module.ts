@@ -2,7 +2,6 @@ import { Global, Inject, Module, OnModuleInit } from '@nestjs/common';
 import { APP_CONFIG, AppConfig } from '../config/app-config';
 import { RECURRING_JOBS, type RecurringJobs } from '../timers/recurring-jobs';
 import { DepositsService } from './deposits.service';
-import { FixedAccountsService } from './fixed-accounts.service';
 import { LedgerService } from './ledger.service';
 import { MoneyController } from './money.controller';
 import { PayoutsService } from './payouts.service';
@@ -18,7 +17,6 @@ import { WithdrawalHoldsService } from './withdrawal-holds.service';
     LedgerService,
     WalletService,
     DepositsService,
-    FixedAccountsService,
     PayoutsService,
     ReconciliationService,
     WithdrawalHoldsService,
@@ -27,7 +25,6 @@ import { WithdrawalHoldsService } from './withdrawal-holds.service';
     LedgerService,
     WalletService,
     DepositsService,
-    FixedAccountsService,
     PayoutsService,
     ReconciliationService,
     WithdrawalHoldsService,

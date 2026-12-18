@@ -1,12 +1,12 @@
 import { eq, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { agentApplications, customerVerifications, payoutAccounts } from '../src/db/schema';
+import { agentApplications, payoutAccounts } from '../src/db/schema';
 import { FieldsBackfill } from '../src/db/fields-backfill';
 import { nameIndex, openField, sealField } from '../src/db/fields';
 import { keyFor } from '../src/common/keys';
 import { loadConfig } from '../src/config/app-config';
-import { adminAs, completeApplication, createTestApp, signIn, uniqueNin, type TestApp } from './helpers';
+import { adminAs, completeApplication, createTestApp, signIn, type TestApp } from './helpers';
 
 /** Personal details encrypted at rest (docs/security-plan.md, I6). */
 describe('personal details', () => {
@@ -62,45 +62,32 @@ describe('personal details', () => {
     const sealed = sealField('agent_applications.legal_name', 'TUNDE BAKARE');
     expect(openField('agent_applications.legal_name', sealed)).toBe('TUNDE BAKARE');
     expect(() => openField('agent_applications.address', sealed)).toThrow();
-    expect(() => openField('customer_verifications.legal_name', sealed)).toThrow();
+    expect(() => openField('payout_accounts.account_name', sealed)).toThrow();
   });
 
   it('let support find someone by any whole word of their legal name', async () => {
-    const who = await signIn(t, 'customer', { unverified: true });
-    await request(t.http).patch('/v1/me').set(who.headers).send({ firstName: 'Ada', lastName: 'Obi' }).expect(200);
-    await request(t.http)
-      .post('/v1/me/identity')
-      .set(who.headers)
-      .send({ idType: 'nin', idNumber: uniqueNin('1111'), consent: true })
-      .expect(200);
-    await request(t.http).post('/v1/me/identity/finish').set(who.headers).expect(200);
+    const who = await agent();
     // The ID record's name differs from the one in the app, so only the index can find it.
-    await t.db
-      .update(customerVerifications)
-      .set({ legalName: 'ADAEZE CHIOMA OKONKWO', legalNameIndex: nameIndex('ADAEZE CHIOMA OKONKWO') })
-      .where(eq(customerVerifications.userId, who.userId));
-    const find = async (q: string) =>
+    const named = (legalName: string) =>
+      t.db
+        .update(agentApplications)
+        .set({ status: 'review', submittedAt: new Date(), legalName, legalNameIndex: nameIndex(legalName) })
+        .where(eq(agentApplications.userId, who.userId));
+    await named('ADAEZE CHIOMA OKONKWO');
+    const find = async (q: string, by = ops) =>
       (
         await request(t.http)
-          .get(`/v1/admin/id-checks?country=NG&status=review&q=${encodeURIComponent(q)}`)
-          .set(ops.headers)
+          .get(`/v1/admin/applications?country=NG&status=review&limit=100&q=${encodeURIComponent(q)}`)
+          .set(by.headers)
           .expect(200)
-      ).body.checks.map((c: { id: string }) => c.id);
+      ).body.applications.map((a: { id: string }) => a.id);
     expect(await find('okonkwo')).toContain(who.userId);
     expect(await find('Chioma Okonkwo')).toContain(who.userId);
     expect(await find('Okonkwo Bello')).not.toContain(who.userId);
     // Support can't reveal the name, so can't confirm a guess at it either (D5).
-    const support = await adminAs(t, 'support');
-    const bySupport = await request(t.http)
-      .get(`/v1/admin/id-checks?country=NG&status=review&q=okonkwo`)
-      .set(support.headers)
-      .expect(200);
-    expect(bySupport.body.checks.map((c: { id: string }) => c.id)).not.toContain(who.userId);
+    expect(await find('okonkwo', await adminAs(t, 'support'))).not.toContain(who.userId);
     // Accents don't matter, as when names are compared elsewhere.
-    await t.db
-      .update(customerVerifications)
-      .set({ legalName: 'TÚNDÉ ÀKÀNDÉ', legalNameIndex: nameIndex('TÚNDÉ ÀKÀNDÉ') })
-      .where(eq(customerVerifications.userId, who.userId));
+    await named('TÚNDÉ ÀKÀNDÉ');
     expect(await find('Akande')).toContain(who.userId);
     expect(await find('Túndé')).toContain(who.userId);
   });

@@ -32,7 +32,7 @@ const offer: Offer = {
   },
   pickup: { area: 'Awoyaya, Lagos', km: 1.2 },
   dropoff: { area: 'Lekki Phase 1, Lagos', km: 9.8 },
-  customer: { firstName: 'Ada', lastInitial: 'O', verified: true, rating: 4.8, completedErrands: 12 },
+  customer: { firstName: 'Ada', lastInitial: 'O', rating: 4.8, completedErrands: 12 },
 };
 
 /** An urgent errand offered to this agent alone, ringing, for a short time (docs/matching.md, M6). */
@@ -50,13 +50,14 @@ describe('an offer', () => {
   });
 
   it('says who the customer is without their full name', () => {
-    expect(customerLine(offer.customer)).toBe('Ada O. · Verified · 4.8 ★ · 12 errands');
-    expect(
-      customerLine({ firstName: 'Ada', lastInitial: null, verified: false, rating: null, completedErrands: 1 }),
-    ).toBe('Ada · 1 errand');
-    expect(
-      customerLine({ firstName: null, lastInitial: null, verified: false, rating: null, completedErrands: 0 }),
-    ).toBe('A new customer');
+    // Customers don't check their ID, so none is called verified.
+    expect(customerLine(offer.customer)).toBe('Ada O. · 4.8 ★ · 12 errands');
+    expect(customerLine({ firstName: 'Ada', lastInitial: null, rating: null, completedErrands: 1 })).toBe(
+      'Ada · 1 errand',
+    );
+    expect(customerLine({ firstName: null, lastInitial: null, rating: null, completedErrands: 0 })).toBe(
+      'A new customer',
+    );
   });
 
   it('lists what the errand involves', () => {

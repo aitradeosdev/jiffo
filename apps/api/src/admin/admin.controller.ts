@@ -29,7 +29,6 @@ import { MAPS, type MapsAdapter } from '../adapters/maps';
 import { RateLimit } from '../common/rate-limit';
 import { ProvidersAdminService } from './providers-admin.service';
 import { APPLICATION_STATUSES, ApplicationsAdminService } from './applications-admin.service';
-import { ID_CHECK_STATUSES, IdChecksAdminService } from './id-checks-admin.service';
 import { FlagsAdminService } from './flags-admin.service';
 import { SafetyAdminService } from './safety-admin.service';
 import {
@@ -201,13 +200,6 @@ const ProviderBody = z.object({
   secrets: z.record(z.string(), z.string().max(20_000)).default(() => ({})),
 });
 const ActivateBody = z.object({ provider: z.string().min(1).max(40).nullable() });
-const IdChecksQuery = z.object({
-  country: z.string().length(2).toUpperCase(),
-  status: z.enum(ID_CHECK_STATUSES).default('review'),
-  q: z.string().trim().max(80).optional(),
-  before: z.string().max(200).optional(),
-  limit: z.coerce.number().int().min(1).max(100).default(50),
-});
 const ApplicationsQuery = z.object({
   country: z.string().length(2).toUpperCase(),
   status: z.enum(APPLICATION_STATUSES).default('review'),
@@ -242,7 +234,6 @@ const FlagDecisionBody = z.object({ decision: z.enum(['clear', 'confirm', 'reope
 const PayoutAccountDecisionBody = z.object({ decision: z.enum(['approve', 'decline']), note: Note });
 /** The note is shown to the agent when their application is declined. */
 const DecisionBody = z.object({ decision: z.enum(['approve', 'reject', 'reopen']), note: Note });
-const IdDecisionBody = z.object({ decision: z.enum(['verify', 'decline', 'reopen']), note: Note });
 /** A teammate's own phone number, which links their app account (D3); checked to be a mobile number. */
 const StaffPhone = z.string().trim().min(1).max(30);
 const InviteBody = z.object({
@@ -277,7 +268,6 @@ export class AdminController {
     private readonly settingsAdmin: SettingsAdminService,
     private readonly serviceAreas: ServiceAreasAdminService,
     private readonly applications: ApplicationsAdminService,
-    private readonly idChecks: IdChecksAdminService,
     private readonly flags: FlagsAdminService,
     private readonly safety: SafetyAdminService,
     private readonly providerSettings: ProvidersAdminService,
@@ -684,33 +674,6 @@ export class AdminController {
     @Body(new ZodBody(DecisionBody)) body: z.infer<typeof DecisionBody>,
   ) {
     return this.applications.decide(admin, id, body);
-  }
-
-  @Get('id-checks')
-  @Needs('read')
-  listIdChecks(
-    @CurrentAdmin() admin: AdminContext,
-    @Query(new ZodBody(IdChecksQuery)) query: z.infer<typeof IdChecksQuery>,
-  ) {
-    return this.idChecks.list(query, can(admin.role as AdminRole, 'reveal'));
-  }
-
-  @Get('id-checks/counts')
-  @Needs('read')
-  idCheckCounts(@Query(new ZodBody(CountryQuery)) query: z.infer<typeof CountryQuery>) {
-    return this.idChecks.counts(query.country);
-  }
-
-  /** Verify or decline a customer's ID check the provider sent to review, or reopen a declined one. */
-  @Post('people/:id/identity')
-  @HttpCode(200)
-  @Needs('verify')
-  decideIdentity(
-    @CurrentAdmin() admin: AdminContext,
-    @Param('id', PersonId) id: string,
-    @Body(new ZodBody(IdDecisionBody)) body: z.infer<typeof IdDecisionBody>,
-  ) {
-    return this.idChecks.decide(admin, id, body);
   }
 
   /* ---------- The Safety queue: emergencies pressed in the apps (E9) ---------- */

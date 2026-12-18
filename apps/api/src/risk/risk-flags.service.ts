@@ -554,11 +554,10 @@ export class RiskFlagsService implements OnApplicationBootstrap, BeforeApplicati
     const [me] = await this.db.select({ countryCode: users.countryCode }).from(users).where(eq(users.id, userId));
     if (!me) return;
     const references = faces.map((r) => r.reference);
-    // Whose checks they were: every check started, and customers' and agents' current ones (for checks
-    // started before every reference was kept).
+    // Whose checks they were: every check started, and agents' current ones (for checks started before every
+    // reference was kept).
     const { rows } = await this.db.execute<{ user_id: string; reference: string }>(sql`
       select user_id, reference from identity_references where reference in ${references}
-      union select user_id, reference from customer_verifications where reference in ${references}
       union select user_id, identity_reference from agent_applications where identity_reference in ${references}`);
     const owners = new Map<string, boolean>();
     for (const row of rows) {

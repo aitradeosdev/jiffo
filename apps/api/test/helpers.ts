@@ -24,7 +24,6 @@ import {
   agentPresence,
   errandOffers,
   agentSelfieChecks,
-  customerVerifications,
   deposits,
   devices,
   errands,
@@ -242,7 +241,6 @@ export async function signIn(
     firstName?: string | null;
     ip?: string;
     unapproved?: boolean;
-    unverified?: boolean;
     /** Leaves an agent's phone without its key and PIN, for tests of setting them up. */
     unsecured?: boolean;
     /** Leaves the agent without today's selfie, and a new phone still needing one, for tests of them (I8). */
@@ -305,19 +303,6 @@ export async function signIn(
       status: 'passed',
       decidedAt: new Date(),
     });
-  }
-  // Test customers are verified, as if they had checked their ID, unless a test says otherwise.
-  if (app === 'customer' && !options.unverified) {
-    await t.db
-      .insert(customerVerifications)
-      .values({
-        userId: person.userId,
-        status: 'verified',
-        provider: 'fake',
-        reference: `cid-${randomUUID()}`,
-        idType: 'nin',
-      })
-      .onConflictDoNothing();
   }
   const firstName = options.firstName === undefined ? (app === 'customer' ? 'Ada' : 'Tunde') : options.firstName;
   if (firstName) await request(t.http).patch('/v1/me').set(person.headers).send({ firstName }).expect(200);

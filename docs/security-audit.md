@@ -61,7 +61,8 @@ The tables below stay as they were at the audit. What has been fixed since:
 | 11e. The emergency button and the Safety queue: dials the country's emergency number, then logs who, which errand and where, following the person's position for ten minutes; handled by the safety team with a reason (E9) | aitradeosdev/jiffo#76 | merged |
 | 11f. Uploads: JPEG, PNG and HEIC only, told apart by their bytes; each photo re-encoded on the server without location or camera details, broken files and pixel bombs refused; the original deleted; each copy's SHA-256 in the evidence pack; photo links last the Security setting's minutes (5) (C1, X10's link expiry) | aitradeosdev/jiffo#77 | merged |
 | 11g. Chat warnings: links, phone numbers, bank account numbers and "pay outside the app" flagged by the server as a message is sent, shown under it in both apps and marked for staff; no link previews (C3) | aitradeosdev/jiffo#78 | merged |
-| 11h. Drop-off photos: reminders by push and SMS at 2, 12 and 20 hours (a Security setting); the Drop-offs queue with each photo's timer; staff can pause and resume the automatic approval, or step in to freeze the money and decide (X1–X3, X10's reminder times) | this pull request | open |
+| 11h. Drop-off photos: reminders by push and SMS at 2, 12 and 20 hours (a Security setting); the Drop-offs queue with each photo's timer; staff can pause and resume the automatic approval, or step in to freeze the money and decide (X1–X3, X10's reminder times) | aitradeosdev/jiffo#79 | merged |
+| Customers don't check their ID, as with other delivery apps, and get no account number of their own, which needed a checked BVN; agents still check theirs. Finding 7 and the own-account parts of P2 and P5 no longer apply; the identity rules (I1, I2, I5) now cover agents only | aitradeosdev/jiffo#128 | merged |
 
 ## Summary
 

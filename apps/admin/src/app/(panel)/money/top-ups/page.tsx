@@ -27,7 +27,7 @@ interface Deposit {
   id: string;
   createdAt: string;
   status: keyof typeof STATUS;
-  /** one_time: to an account number issued for this top-up. fixed: to the customer's own account number. */
+  /** one_time: to an account number issued for this top-up. fixed: to the customer's own account number, from when those were given. */
   method: 'one_time' | 'fixed';
   reference: string;
   amountKobo: number;

@@ -77,7 +77,7 @@ This follows Uber's batched matching. Uber says it waits "just a few seconds" af
   - whether the agent buys items
   - number of stops
   - now or scheduled
-  - the customer's first name and initial, verified badge, rating and number of completed errands (as in the spec)
+  - the customer's first name and initial, rating and number of completed errands (the spec's verified badge is left out: customers don't check their ID)
 - Accept, decline, or let it time out.
 - On decline or time-out, the errand goes to the next agent in ranked order. Re-rank when the list is more than 60 seconds old, so moving agents and new arrivals count.
 - An agent who declines or times out isn't offered the same errand again.

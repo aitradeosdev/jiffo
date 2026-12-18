@@ -191,8 +191,9 @@ describe('admin audit log and personal details', () => {
     expect((await save(settings, now.version)).status).toBe(200);
     try {
       const verification = await adminAs(t, 'verification');
+      // Only agents have details to reveal: customers don't check their ID.
       const reveal = async (body: object = { note: 'Checking the ID against the selfie' }) => {
-        const person = await signIn(t, 'customer');
+        const person = await signIn(t, 'agent');
         return request(t.http).post(`/v1/admin/people/${person.userId}/reveal`).set(verification.headers).send(body);
       };
       expect((await reveal({ note: 'ok' })).status).toBe(400);

@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { FakeIdentityAdapter } from '../src/adapters/identity';
 import { IdentityProviderError } from '../src/adapters/identity-providers';
 import { BUILDERS } from '../src/providers/builders';
-import { agentApplications, customerVerifications, identityAttempts } from '../src/db/schema';
+import { agentApplications, identityAttempts } from '../src/db/schema';
 import { IdentityChecksService } from '../src/identity/identity-checks.service';
 import { adminAs, createTestApp, signIn, uniqueNin, type Person, type TestApp } from './helpers';
 
@@ -16,45 +16,51 @@ describe('identity checks', () => {
   });
   afterAll(() => t.close());
 
-  const customer = async () => {
-    const who = await signIn(t, 'customer', { unverified: true });
+  /** An agent applying, with the name on their ID. Customers don't check their ID. */
+  const applicant = async () => {
+    const who = await signIn(t, 'agent', { unapproved: true });
     await request(t.http).patch('/v1/me').set(who.headers).send({ firstName: 'Ada', lastName: 'Obi' }).expect(200);
     return who;
   };
   const check = (who: Person, idNumber: string) =>
-    request(t.http).post('/v1/me/identity').set(who.headers).send({ idType: 'nin', idNumber, consent: true });
-  const finish = (who: Person) => request(t.http).post('/v1/me/identity/finish').set(who.headers).expect(200);
-  const view = async (who: Person) => (await request(t.http).get('/v1/me/identity').set(who.headers).expect(200)).body;
+    request(t.http)
+      .post('/v1/agent/application/identity')
+      .set(who.headers)
+      .send({ idType: 'nin', idNumber, bvn: '22212345678', consent: true });
+  const finish = (who: Person) =>
+    request(t.http).post('/v1/agent/application/identity/finish').set(who.headers).expect(200);
+  const view = async (who: Person) =>
+    (await request(t.http).get('/v1/agent/application').set(who.headers).expect(200)).body;
+  const kept = async (who: Person) =>
+    (await t.db.select().from(agentApplications).where(eq(agentApplications.userId, who.userId)))[0]!;
 
   describe('the name on an ID', () => {
     it('is neither kept nor shown when the selfie fails, so a number can’t be looked up', async () => {
-      const who = await customer();
+      const who = await applicant();
       await check(who, uniqueNin('2222')).expect(200);
-      expect((await finish(who)).body.status).toBe('failed');
+      expect((await finish(who)).body.outcome).toBe('failed');
       expect((await view(who)).legalName).toBeNull();
-      const [row] = await t.db.select().from(customerVerifications).where(eq(customerVerifications.userId, who.userId));
-      expect(row).toMatchObject({ status: 'failed', legalName: null, dateOfBirth: null });
+      expect(await kept(who)).toMatchObject({ identityOutcome: 'failed', legalName: null, dateOfBirth: null });
     });
 
-    it('is shown to the customer only once verified, not while support reviews it', async () => {
-      const who = await customer();
+    it('is shown to the agent only once their ID passed, not while support reviews it', async () => {
+      const who = await applicant();
       await check(who, uniqueNin('1111')).expect(200);
-      expect((await finish(who)).body.status).toBe('review');
+      expect((await finish(who)).body.outcome).toBe('review');
       expect((await view(who)).legalName).toBeNull();
       // Support still has it to decide with.
-      const [row] = await t.db.select().from(customerVerifications).where(eq(customerVerifications.userId, who.userId));
-      expect(row!.legalName).toBe('ADA OBI');
+      expect((await kept(who)).legalName).toBe('ADA OBI');
 
-      const passed = await customer();
+      const passed = await applicant();
       await check(passed, uniqueNin()).expect(200);
-      expect((await finish(passed)).body.status).toBe('verified');
+      expect((await finish(passed)).body.outcome).toBe('passed');
       expect((await view(passed)).legalName).toBe('ADA OBI');
     });
   });
 
   describe('starting checks', () => {
     it('is limited each day, whatever the results, since each is a paid check', async () => {
-      const who = await customer();
+      const who = await applicant();
       for (let i = 0; i < 3; i += 1) {
         await check(who, uniqueNin('0000')).expect(200);
         await finish(who);
@@ -65,7 +71,7 @@ describe('identity checks', () => {
     });
 
     it('doesn’t count a start the provider couldn’t take', async () => {
-      const who = await customer();
+      const who = await applicant();
       const down = vi
         .spyOn(FakeIdentityAdapter.prototype, 'startIdentity')
         .mockRejectedValue(new IdentityProviderError('down'));
@@ -78,7 +84,7 @@ describe('identity checks', () => {
     });
 
     it('forgets attempts after two days', async () => {
-      const who = await customer();
+      const who = await applicant();
       await t.db
         .insert(identityAttempts)
         .values({ kind: 'start', userId: who.userId, createdAt: new Date(Date.now() - 3 * 86_400_000) });
@@ -88,7 +94,7 @@ describe('identity checks', () => {
     });
 
     it('lets only one of a burst through when one start is left', async () => {
-      const who = await customer();
+      const who = await applicant();
       await check(who, uniqueNin('0000')).expect(200);
       await check(who, uniqueNin('0000')).expect(200);
       const burst = await Promise.all(Array.from({ length: 10 }, () => check(who, uniqueNin('0000'))));

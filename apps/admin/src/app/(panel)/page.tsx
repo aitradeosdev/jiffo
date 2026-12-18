@@ -37,7 +37,6 @@ interface Overview {
     failedPayouts7d: number;
     senderMismatch7d: number;
     applications: number;
-    idChecks: number;
     alerts: number;
     instantPaused: boolean;
   };
@@ -69,12 +68,6 @@ export default async function OverviewPage() {
     attention.push(
       <Link href="/applications" className="underline">
         {plural(o.attention.applications, 'agent application')} waiting for review
-      </Link>,
-    );
-  if (o.attention.idChecks)
-    attention.push(
-      <Link href="/id-checks" className="underline">
-        {plural(o.attention.idChecks, "customer's ID check", "customers' ID checks")} waiting for review
       </Link>,
     );
   if (o.attention.instantPaused)

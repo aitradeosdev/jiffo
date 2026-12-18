@@ -4,7 +4,7 @@ import { and, count, desc, eq, gt, lt, sql } from 'drizzle-orm';
 import { formatNaira } from '@jiffo/shared';
 import { APP_CONFIG, AppConfig } from '../config/app-config';
 import { DB, type Db } from '../db/database.module';
-import { customerVerifications, deposits, users } from '../db/schema';
+import { deposits, users } from '../db/schema';
 import { FakePaymentsAdapter, PAYMENTS, type PaymentsAdapter } from '../adapters/payments';
 import { CountriesService } from '../countries/countries.service';
 import { PushService } from '../push/push.service';
@@ -14,10 +14,7 @@ import { conflict, notFound, tooMany, unprocessable } from '../common/errors';
 import { nameWords, plainName } from '../common/names';
 import { ENV_ADAPTERS, type Adapters } from '../providers/env-adapters';
 import { ProvidersService } from '../providers/providers.service';
-import { CustomerIdentityService } from '../identity/customer-identity.service';
-import { FixedAccountsService } from './fixed-accounts.service';
 import { LedgerService } from './ledger.service';
-import { AlertsService } from '../alerts/alerts.service';
 
 const MINUTE_MS = 60_000;
 /** Open one-time account numbers a customer can have at once. */
@@ -32,7 +29,7 @@ export const depositView = (d: DepositRow) => ({
   status: d.status,
   /** The account number has closed. A transfer that still arrives is credited all the same. */
   expired: d.status === 'pending' && !!d.expiresAt && d.expiresAt.getTime() < Date.now(),
-  /** one_time: to an account number issued for this top-up. fixed: into the customer's own account. */
+  /** one_time: to an account number issued for this top-up. fixed: into a customer's own account number, from when those were given. */
   method: d.method,
   amountKobo: d.amountKobo,
   paidKobo: d.paidKobo,
@@ -52,8 +49,9 @@ function senderMatches(sender: string, firstName: string | null, lastName: strin
 }
 
 /**
- * Top-ups by bank transfer: to a one-time account number issued for the amount, or to the customer's own
- * fixed account number. The wallet is credited only after the provider confirms.
+ * Top-ups by bank transfer, to a one-time account number issued for the amount. The wallet is credited only
+ * after the provider confirms. Customers have no account number of their own: the bank would issue one only
+ * against a BVN in a checked name, and customers don't check their ID.
  */
 @Injectable()
 export class DepositsService {
@@ -69,9 +67,6 @@ export class DepositsService {
     private readonly realtime: RealtimeGateway,
     @Inject(ENV_ADAPTERS) env: Adapters,
     private readonly providers: ProvidersService,
-    private readonly customerIdentity: CustomerIdentityService,
-    private readonly fixedAccounts: FixedAccountsService,
-    private readonly alerts: AlertsService,
   ) {
     // The fake bank of development settles top-ups by itself; it then tells this service, as a webhook would.
     if (env.payments instanceof FakePaymentsAdapter) {
@@ -88,12 +83,7 @@ export class DepositsService {
    * return the same top-up. One request at a time per customer, so the open top-up limit can't be raced.
    */
   async create(auth: AuthContext, amountKobo: number, requestKey?: string) {
-    // Money comes in only from verified customers.
-    await this.customerIdentity.assertVerified(auth.userId);
-    const { settings, oneTime } = await this.fixedAccounts.offer(auth.countryCode, auth.userId);
-    if (!oneTime) {
-      throw conflict('one_time_accounts_off', 'Add money by transfer to your own account number instead');
-    }
+    const { settings } = await this.countries.currentSettings(auth.countryCode);
     const { minDepositKobo, maxDepositKobo } = settings.limits;
     if (amountKobo < minDepositKobo || (maxDepositKobo !== null && amountKobo > maxDepositKobo)) {
       throw unprocessable('deposit_amount_out_of_range', 'Choose a different amount', {
@@ -264,107 +254,12 @@ export class DepositsService {
     return credited;
   }
 
-  /**
-   * A transfer into a customer's fixed account, as a provider's webhook tells of it. Re-read from the
-   * provider, credited once, whatever the amount: the money has already arrived. Throws while the provider
-   * doesn't show it as paid, so the webhook is delivered again.
-   */
-  async recordFixedPayment(provider: string, paymentRef: string): Promise<DepositRow | null> {
-    const reference = `${provider}:${paymentRef}`;
-    // Our own one-time references are never transfers into an own account: checked the one-time way.
-    if (paymentRef.startsWith('jd-')) return this.sync(paymentRef);
-    const [seen] = await this.db.select().from(deposits).where(eq(deposits.reference, reference));
-    if (seen) return seen;
-
-    const payments = this.providers.named('payments', provider);
-    if (!payments?.verifyFixedPayment) throw new Error(`${provider} can't confirm fixed account payments`);
-    const status = await payments.verifyFixedPayment(paymentRef);
-    if (status.status === 'pending') throw new Error(`Payment ${reference} not visible as paid yet`);
-    if (status.status !== 'success') {
-      this.logger.warn(`Fixed account payment ${reference} is ${status.status}; nothing credited`);
-      return null;
-    }
-    // Paid, but not shown as a transfer into an own account: kept for a person to look at, not credited.
-    if (status.toFixedAccount === false) {
-      await this.alerts.raise({
-        countryCode: this.config.DEFAULT_COUNTRY,
-        kind: 'deposit_misrouted',
-        dedupeKey: reference,
-        message: `${provider} reported ${reference} as a transfer into an own account number, but its own record shows another way of paying. Nothing was credited: find whose money it is.`,
-        data: { provider, paymentRef, channel: status.channel ?? null },
-      });
-      return null;
-    }
-    const account = await this.fixedAccounts.findForPayment(provider, status);
-    // Kept as not done: money arrived for an account we don't know, which someone must look at.
-    if (!account) throw new Error(`Payment ${reference} is for an unknown fixed account`);
-    const { currency } = await this.countries.basics(account.countryCode);
-    if (status.currency !== currency) {
-      throw new Error(`Payment ${reference} arrived in ${status.currency}, expected ${currency}`);
-    }
-    const mismatch = await this.senderMismatch(account.userId, status.senderName);
-    const now = new Date();
-
-    const credited = await this.db.transaction(async (tx) => {
-      const [row] = await tx
-        .insert(deposits)
-        .values({
-          userId: account.userId,
-          countryCode: account.countryCode,
-          provider,
-          reference,
-          method: 'fixed',
-          fixedAccountId: account.id,
-          status: 'succeeded',
-          amountKobo: status.amountKobo,
-          paidKobo: status.amountKobo,
-          feesKobo: status.feesKobo,
-          accountNumber: account.accountNumber ?? '',
-          accountName: account.accountName ?? '',
-          bankName: account.bankName ?? '',
-          expiresAt: null,
-          senderName: status.senderName,
-          senderBank: status.senderBank,
-          senderMismatch: mismatch,
-          completedAt: now,
-        })
-        .onConflictDoNothing({ target: deposits.reference })
-        .returning();
-      if (!row) return null;
-      await this.ledger.post(tx, {
-        key: `deposit:${row.id}`,
-        kind: 'fixed_deposit',
-        countryCode: account.countryCode,
-        currency,
-        data: { reference, provider, fixedAccountId: account.id },
-        movements: [
-          {
-            debit: { type: 'provider_cash' },
-            credit: { type: 'customer_wallet', ownerId: account.userId },
-            amountKobo: status.amountKobo,
-          },
-          { debit: { type: 'provider_fees' }, credit: { type: 'provider_cash' }, amountKobo: status.feesKobo },
-        ],
-      });
-      return row;
-    });
-    if (!credited) return (await this.db.select().from(deposits).where(eq(deposits.reference, reference)))[0] ?? null;
-    await this.tell(account.userId, credited.id, status.amountKobo);
-    return credited;
-  }
-
   private async senderMismatch(userId: string, senderName: string | null) {
     if (!senderName) return false;
     const [customer] = await this.db
-      .select({ firstName: users.firstName, lastName: users.lastName, legalName: customerVerifications.legalName })
+      .select({ firstName: users.firstName, lastName: users.lastName })
       .from(users)
-      .leftJoin(customerVerifications, eq(customerVerifications.userId, users.id))
       .where(eq(users.id, userId));
-    // Against the name on the verified ID where there is one: the profile name is whatever was typed.
-    if (customer?.legalName) {
-      const legal = nameWords(customer.legalName);
-      return ![...nameWords(senderName)].some((w) => legal.has(w));
-    }
     return !senderMatches(senderName, customer?.firstName ?? null, customer?.lastName ?? null);
   }
 

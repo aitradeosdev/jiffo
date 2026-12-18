@@ -1,7 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, isNull } from 'drizzle-orm';
 import {
-  CUSTOMER_ID_TYPES,
   CountrySettingsSchema,
   ID_TYPES,
   settingChanges,
@@ -13,7 +12,6 @@ import {
 } from '@jiffo/shared';
 import { APP_CONFIG, type AppConfig, testSignInCodesAllowed } from '../config/app-config';
 import { IdentityChecksService } from '../identity/identity-checks.service';
-import { ProvidersService } from '../providers/providers.service';
 import { sql } from 'drizzle-orm';
 import { DB, type Db, type Tx } from '../db/database.module';
 import { lockPlaces } from '../countries/place-overrides';
@@ -40,7 +38,6 @@ export class SettingsAdminService {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     private readonly audit: AuditService,
     private readonly identity: IdentityChecksService,
-    private readonly providers: ProvidersService,
     private readonly applications: AgentApplicationService,
     private readonly prices: PricesService,
     private readonly matchingPlaces: MatchingPlacesService,
@@ -136,18 +133,6 @@ export class SettingsAdminService {
   }
 
   private async validated(code: string, input: { settings: unknown }) {
-    // Customers verify with a number and a selfie: an ID document for them is refused, not quietly dropped.
-    const asked = (input.settings as { identity?: { customerIdTypes?: unknown } } | null)?.identity?.customerIdTypes;
-    if (Array.isArray(asked) && asked.some((t) => !(CUSTOMER_ID_TYPES as readonly unknown[]).includes(t))) {
-      throw badRequest('invalid_settings', 'Some settings are not valid', {
-        issues: [
-          {
-            path: 'identity.customerIdTypes',
-            message: 'Customers verify with their NIN or BVN and a selfie; ID documents are for agents',
-          },
-        ],
-      });
-    }
     const parsed = CountrySettingsSchema.safeParse(input.settings);
     if (!parsed.success) {
       throw badRequest('invalid_settings', 'Some settings are not valid', { issues: issuesOf(parsed.error) });
@@ -165,34 +150,19 @@ export class SettingsAdminService {
         ],
       });
     }
-    // Customers must keep a way to add money: own account numbers alone need a provider that issues them.
-    const payments = this.providers.current('payments');
-    if (!parsed.data.topUps.oneTimeAccount && !payments.issueFixedAccount) {
+    // Agents must keep an ID the identity provider in use checks, or none could verify.
+    const options = this.identity.options(parsed.data.identity);
+    if (options.adapter.name !== 'none' && options.idTypes.length === 0) {
+      const name = options.providerName ?? 'The identity provider in use';
+      const checks = options.adapter.idTypes.map((t) => ID_TYPES[t].name).join(', ');
       throw badRequest('invalid_settings', 'Some settings are not valid', {
         issues: [
           {
-            path: 'topUps.oneTimeAccount',
-            message:
-              "The payments provider in use doesn't issue customers their own account numbers. Keep one-time account numbers on, or nobody can add money.",
+            path: 'identity.agentIdTypes',
+            message: `${name} checks ${checks}${options.withBvn && !options.adapter.bvnAlongside ? ', and with the BVN rule on takes the BVN as the ID' : ''}. Keep one of those for agents, or none can verify.`,
           },
         ],
       });
-    }
-    // Each side must keep an ID the identity provider in use checks, or nobody on it could verify.
-    for (const role of ['customer', 'agent'] as const) {
-      const options = this.identity.options(role, parsed.data.identity);
-      if (options.adapter.name !== 'none' && options.idTypes.length === 0) {
-        const name = options.providerName ?? 'The identity provider in use';
-        const checks = options.adapter.idTypes.map((t) => ID_TYPES[t].name).join(', ');
-        throw badRequest('invalid_settings', 'Some settings are not valid', {
-          issues: [
-            {
-              path: `identity.${role}IdTypes`,
-              message: `${name} checks ${checks}${role === 'agent' && options.withBvn && !options.adapter.bvnAlongside ? ', and with the BVN rule on takes the BVN as the ID' : ''}. Keep one of those for ${role}s, or nobody can verify.`,
-            },
-          ],
-        });
-      }
     }
     await this.country(code);
     // Checked when asked for too, so a change that would break a place's prices is refused before it waits.

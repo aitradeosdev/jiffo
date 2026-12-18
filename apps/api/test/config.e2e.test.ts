@@ -31,12 +31,8 @@ describe('country config', () => {
       'queue',
       'other',
     ]);
-    expect(res.body.settings.identity).toEqual({
-      customerIdTypes: ['nin', 'bvn'],
-      agentIdTypes: ['nin', 'bvn'],
-      customerCheck: true,
-      agentCheck: true,
-    });
+    // Only agents check their ID.
+    expect(res.body.settings.identity).toEqual({ agentIdTypes: ['nin', 'bvn'], agentCheck: true });
   });
 
   it('keeps server-only settings out of the public config', async () => {
