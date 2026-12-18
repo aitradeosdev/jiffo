@@ -11,7 +11,7 @@ import {
   approved,
   createErrand,
   createTestApp,
-  fund,
+  savedCard,
   signIn,
   type Person,
   type TestApp,
@@ -53,7 +53,7 @@ describe('destination mode', () => {
     // As the other test files have it: agents moved in an instant aren't held for faked GPS, and may hold many.
     await matching({ ...DEFAULT_MATCHING_SETTINGS, fakeGpsHoldHours: 0, maxBoardErrands: 10 });
     customer = await signIn(t, 'customer');
-    await fund(t, customer, 100_000_000);
+    await savedCard(t, customer);
   });
   afterEach(async () => {
     await t.db.update(errandOffers).set({ status: 'withdrawn' }).where(eq(errandOffers.status, 'open'));

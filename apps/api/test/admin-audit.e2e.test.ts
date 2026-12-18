@@ -4,7 +4,7 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AuditService } from '../src/admin/audit.service';
 import { adminAudit } from '../src/db/schema';
-import { adminAs, approved, createTestApp, fund, signIn, staffPhone, type TestApp } from './helpers';
+import { adminAs, agentWithMoney, approved, createTestApp, signIn, staffPhone, type TestApp } from './helpers';
 
 /**
  * The audit log and personal details (docs/security-plan.md, D5, D7): every change says why and from which
@@ -115,32 +115,34 @@ describe('admin audit log and personal details', () => {
   });
 
   it('records balances and statuses before and after', async () => {
-    const customer = await signIn(t, 'customer');
-    await fund(t, customer, 100_000);
+    const agent = await agentWithMoney(t, 100_000);
     const credited = await approved(t, 'finance', (h) =>
       request(t.http).post('/v1/admin/money/adjustments').set(h).send({
-        personId: customer.userId,
-        account: 'customer_wallet',
+        personId: agent.userId,
+        account: 'agent_available',
         direction: 'credit',
         amountKobo: 25_000,
-        note: 'Goodwill for a late delivery',
+        note: 'Bonus for a late-night delivery',
         requestId: randomUUID(),
       }),
     );
     expect(credited.status).toBe(200);
-    expect((await entry('money.adjust', customer.userId))!.data).toMatchObject({
-      balanceBeforeKobo: 100_000,
-      balanceAfterKobo: 125_000,
-    });
+    // The second adjustment to their earnings: the first gave them the 100,000.
+    const adjusted = await t.db
+      .select()
+      .from(adminAudit)
+      .where(and(eq(adminAudit.action, 'money.adjust'), eq(adminAudit.targetId, agent.userId)))
+      .orderBy(adminAudit.createdAt);
+    expect(adjusted.at(-1)!.data).toMatchObject({ balanceBeforeKobo: 100_000, balanceAfterKobo: 125_000 });
 
     const safety = await adminAs(t, 'safety');
     await request(t.http)
-      .post(`/v1/admin/people/${customer.userId}/suspend`)
+      .post(`/v1/admin/people/${agent.userId}/suspend`)
       .set(safety.headers)
-      .send({ note: 'Threatened an agent in chat' })
+      .send({ note: 'Threatened a customer in chat' })
       .expect(200);
-    expect(await entry('person.suspend', customer.userId)).toMatchObject({
-      reason: 'Threatened an agent in chat',
+    expect(await entry('person.suspend', agent.userId)).toMatchObject({
+      reason: 'Threatened a customer in chat',
       data: { from: 'active', to: 'suspended' },
     });
   });

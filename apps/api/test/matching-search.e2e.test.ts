@@ -11,7 +11,7 @@ import {
   approved,
   createErrand,
   createTestApp,
-  fund,
+  savedCard,
   signIn,
   type Person,
   type TestApp,
@@ -51,7 +51,7 @@ describe('the search steps', () => {
     original = (await request(t.http).get('/v1/admin/settings?country=NG').set(owner.headers).expect(200)).body;
     await matching({ ...DEFAULT_MATCHING_SETTINGS, searchStepsKm: [1, 2, 3], offersPerStep: 1 });
     customer = await signIn(t, 'customer');
-    await fund(t, customer, 100_000_000);
+    await savedCard(t, customer);
     await request(t.http)
       .put('/v1/devices/current/push-token')
       .set(customer.headers)

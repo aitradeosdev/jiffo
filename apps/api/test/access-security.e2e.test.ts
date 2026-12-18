@@ -13,7 +13,7 @@ import {
   createTestApp,
   deliverWebhook,
   errandBody,
-  fund,
+  savedCard,
   LAGOS_STOPS,
   photo,
   signIn,
@@ -34,7 +34,7 @@ describe('access rules', () => {
   beforeAll(async () => {
     t = await createTestApp();
     customer = await signIn(t, 'customer');
-    await fund(t, customer, 5_000_000);
+    await savedCard(t, customer);
   });
   afterEach(() => sockets.splice(0).forEach((s) => s.disconnect()));
   afterAll(() => t.close());
@@ -244,7 +244,7 @@ describe('access rules', () => {
   describe('an agent holding two errands', () => {
     it('is followed only by the customer whose errand is under way', async () => {
       const other = await signIn(t, 'customer');
-      await fund(t, other, 5_000_000);
+      await savedCard(t, other);
       const agent = await signIn(t, 'agent');
       const underWay = await createErrand(t, customer);
       const waiting = await createErrand(t, other);

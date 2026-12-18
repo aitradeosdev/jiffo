@@ -10,7 +10,7 @@ import {
   approved,
   createErrand,
   createTestApp,
-  fund,
+  savedCard,
   signIn,
   type Person,
   type TestApp,
@@ -81,7 +81,7 @@ describe('ranking candidates', () => {
     original = (await request(t.http).get('/v1/admin/settings?country=NG').set(owner.headers).expect(200)).body;
     await matching({ ...DEFAULT_MATCHING_SETTINGS, newAgentErrands: 2 });
     customer = await signIn(t, 'customer');
-    await fund(t, customer, 50_000_000);
+    await savedCard(t, customer);
     ranking = t.app.get(RankingService);
     veteran = await signIn(t, 'agent');
     weak = await signIn(t, 'agent');

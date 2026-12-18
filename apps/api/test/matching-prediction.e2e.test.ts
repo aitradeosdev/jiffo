@@ -4,7 +4,16 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { DEFAULT_MATCHING_SETTINGS } from '@jiffo/shared';
 import { acceptanceModels, agentPresence, errandOffers, errands } from '../src/db/schema';
 import { AgentLocations } from '../src/matching/agent-locations';
-import { adminAs, approved, createErrand, createTestApp, fund, signIn, type Person, type TestApp } from './helpers';
+import {
+  adminAs,
+  approved,
+  createErrand,
+  createTestApp,
+  savedCard,
+  signIn,
+  type Person,
+  type TestApp,
+} from './helpers';
 
 /** Agege, away from the other tests' errands. */
 const HERE = { lat: 6.62, lng: 3.32 };
@@ -40,7 +49,7 @@ describe('acceptance prediction', () => {
     original = (await request(t.http).get('/v1/admin/settings?country=NG').set(owner.headers).expect(200)).body;
     await matching({ ...DEFAULT_MATCHING_SETTINGS, fakeGpsHoldHours: 0, maxBoardErrands: 10, predictionMinOffers: 40 });
     customer = await signIn(t, 'customer');
-    await fund(t, customer, 100_000_000);
+    await savedCard(t, customer);
   });
   afterEach(async () => {
     await t.db.update(errandOffers).set({ status: 'withdrawn' }).where(eq(errandOffers.status, 'open'));

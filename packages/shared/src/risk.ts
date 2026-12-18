@@ -131,8 +131,8 @@ export const RISK_FLAG_INFO: Record<RiskFlagKind, { queue: RiskQueue; label: str
   },
   pair_shared_bank: {
     queue: 'risk',
-    label: "Topped up from the agent's account",
-    about: "The customer's wallet was topped up from a bank account in the name on the agent's payout account (E6).",
+    label: "Paid from the agent's account",
+    about: "The customer paid for an errand from a bank account in the name on the agent's payout account (E6).",
   },
   pair_shared_network: {
     queue: 'risk',

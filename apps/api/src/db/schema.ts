@@ -713,11 +713,11 @@ export const errands = pgTable(
     openedToEveryoneAt: timestamp('opened_to_everyone_at', { withTimezone: true }),
     itemAmountKobo: kobo('item_amount_kobo'),
     /**
-     * How the customer pays for it: from their wallet; with a saved card, charged when an agent accepts and
-     * whenever the errand needs more (a higher price, the item amount, a tip); or from their bank (transfer, ussd),
-     * paid before it goes out, and for anything more when the customer is asked.
+     * How the customer pays for it: with a saved card, charged when an agent accepts and whenever the errand needs
+     * more (a higher price, the item amount, a tip); or from their bank (transfer, ussd), paid before it goes out,
+     * and for anything more when the customer is asked. `wallet`: from the customer wallet of before.
      */
-    payWith: text('pay_with', { enum: PAY_WITH }).notNull().default('wallet'),
+    payWith: text('pay_with', { enum: PAY_WITH }).notNull(),
     /** The card it is paid with. The customer can change it when a charge is turned down. */
     cardId: uuid('card_id').references(() => paymentCards.id),
     scheduledFor: timestamp('scheduled_for', { withTimezone: true }),
@@ -1232,6 +1232,21 @@ export const payments = pgTable(
     expiresAt: timestamp('expires_at', { withTimezone: true }),
     /** The change to the errand it pays for, made once the money is in. */
     intent: jsonb('intent').$type<PaymentIntent>(),
+    /** Paid from the bank: the account the money came from, as the provider names it. */
+    senderName: text('sender_name'),
+    senderBank: text('sender_bank'),
+    /** The sender's name isn't the customer's: a fraud signal (E6). */
+    senderMismatch: boolean('sender_mismatch').notNull().default(false),
+    /**
+     * When the provider's answer to this card charge was lost, so the payments run finds out how it went. Until
+     * then, a pending charge is on its way for whoever asked for it.
+     */
+    unansweredAt: timestamp('unanswered_at', { withTimezone: true }),
+    /**
+     * For a card charge made as an agent accepts: that agent. While it is on its way, another agent accepting is told
+     * the errand was taken, and this one that it is being paid.
+     */
+    acceptingAgentId: uuid('accepting_agent_id').references(() => users.id),
     createdAt: createdAt(),
     completedAt: timestamp('completed_at', { withTimezone: true }),
   },

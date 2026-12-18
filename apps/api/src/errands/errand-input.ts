@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { PAY_WITH } from '@jiffo/shared';
+import { PAY_WITH_NOW } from '@jiffo/shared';
 
 const Kobo = z.number().int().positive().max(100_000_000_000);
 const StorageKey = z.string().min(1).max(300);
@@ -29,11 +29,8 @@ export const CreateErrandBody = z
     scheduledFor: z.coerce.date().optional(),
     feeKobo: Kobo,
     stops: z.array(Stop).min(2).max(10),
-    /**
-     * From the wallet; with a saved card, charged when an agent accepts; or from the bank (transfer, ussd), paid
-     * before it goes out to agents.
-     */
-    payWith: z.enum(PAY_WITH).default('wallet'),
+    /** With a saved card, charged when an agent accepts; or from the bank (transfer, ussd), paid before it goes out. */
+    payWith: z.enum(PAY_WITH_NOW),
     /** The saved card to pay with; leave out for the default card. */
     cardId: z.string().uuid().optional(),
   })

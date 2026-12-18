@@ -12,7 +12,7 @@ import {
   attestation,
   createErrand,
   createTestApp,
-  fund,
+  savedCard,
   randomPhone,
   signed,
   signIn,
@@ -77,7 +77,7 @@ describe('risk signals', () => {
   it("won't place an agent at the drop-off from a mocked position", async () => {
     const agent = await signIn(t, 'agent');
     const customer = await signIn(t, 'customer');
-    await fund(t, customer);
+    await savedCard(t, customer);
     const errand = await createErrand(t, customer);
     await act(t, agent, errand.id, 'accept');
     await act(t, agent, errand.id, 'start');
@@ -130,7 +130,7 @@ describe('risk signals', () => {
   it("doesn't show a mocked position to the customer, or search the board around it", async () => {
     const agent = await signIn(t, 'agent');
     const customer = await signIn(t, 'customer');
-    await fund(t, customer);
+    await savedCard(t, customer);
     const errand = await createErrand(t, customer);
     await act(t, agent, errand.id, 'accept');
     await act(t, agent, errand.id, 'start');

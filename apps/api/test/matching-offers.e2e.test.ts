@@ -11,10 +11,10 @@ import {
   act,
   adminAs,
   approved,
-  balanceOf,
+  moneyProbes,
   createErrand,
   createTestApp,
-  fund,
+  savedCard,
   onlineAtPickup,
   signIn,
   type Person,
@@ -55,7 +55,7 @@ describe('offers', () => {
     original = (await request(t.http).get('/v1/admin/settings?country=NG').set(owner.headers).expect(200)).body;
     await matching(DEFAULT_MATCHING_SETTINGS);
     customer = await signIn(t, 'customer');
-    await fund(t, customer, 100_000_000);
+    await savedCard(t, customer);
   });
   afterAll(async () => {
     await matching(original.settings.matching);
@@ -414,16 +414,18 @@ describe('offers', () => {
       expect(row).toMatchObject({ status: 'accepted', agentId: agent.userId });
     });
 
-    it('gives a board errand to exactly one of 50 agents accepting at once, holding the money once', async () => {
+    it('gives a board errand to exactly one of 50 agents accepting at once, charging the card once', async () => {
       const buyer = await signIn(t, 'customer');
-      await fund(t, buyer, 1_000_000);
+      await savedCard(t, buyer);
       const errand = await createErrand(t, buyer);
       const agents = await Promise.all(Array.from({ length: 50 }, () => signIn(t, 'agent')));
       for (const a of agents) await onlineAtPickup(t, a, errand.id);
       const results = await Promise.all(agents.map((a) => accept(a, errand.id)));
       expect(results.filter((r) => r.status === 200)).toHaveLength(1);
-      // The fee and its service fee are held once: 250,000 and 25,000.
-      expect((await balanceOf(t, buyer)).balanceKobo).toBe(1_000_000 - 275_000);
+      // The fee and its service fee are charged and held once: 250,000 and 25,000.
+      const { paymentsFor, heldFor } = moneyProbes(() => t);
+      expect(await paymentsFor(errand.id)).toMatchObject([{ amountKobo: 275_000, status: 'succeeded' }]);
+      expect(await heldFor(errand.id)).toEqual({ feeKobo: 275_000, itemsKobo: 0 });
       const [row] = await t.db.select().from(errands).where(eq(errands.id, errand.id));
       expect(row!.status).toBe('accepted');
     });

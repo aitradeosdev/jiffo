@@ -3,7 +3,7 @@ import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { AlertsService } from '../src/alerts/alerts.service';
 import { adminAudit, alerts, safetyEvents } from '../src/db/schema';
-import { act, adminAs, createErrand, createTestApp, fund, signIn, type Person, type TestApp } from './helpers';
+import { act, adminAs, createErrand, createTestApp, savedCard, signIn, type Person, type TestApp } from './helpers';
 
 interface Emergency {
   id: string;
@@ -41,7 +41,7 @@ describe('emergencies', () => {
   const onErrand = async () => {
     const customer = await signIn(t, 'customer');
     const agent = await signIn(t, 'agent');
-    await fund(t, customer);
+    await savedCard(t, customer);
     const errand = await createErrand(t, customer);
     await act(t, agent, errand.id, 'accept');
     return { customer, agent, errand };

@@ -6,7 +6,16 @@ import { agentPresence, errandOffers, errands } from '../src/db/schema';
 import { AgentLocations } from '../src/matching/agent-locations';
 import { MatchingRedis } from '../src/matching/matching-redis';
 import { RankingService } from '../src/matching/ranking.service';
-import { adminAs, approved, createErrand, createTestApp, fund, signIn, type Person, type TestApp } from './helpers';
+import {
+  adminAs,
+  approved,
+  createErrand,
+  createTestApp,
+  savedCard,
+  signIn,
+  type Person,
+  type TestApp,
+} from './helpers';
 
 /** Ikota, away from the other tests' agents. */
 const IKOTA = { lat: 6.445, lng: 3.555 };
@@ -42,7 +51,7 @@ describe('batching first offers', () => {
     original = (await request(t.http).get('/v1/admin/settings?country=NG').set(owner.headers).expect(200)).body;
     await matching(DEFAULT_MATCHING_SETTINGS);
     customer = await signIn(t, 'customer');
-    await fund(t, customer, 100_000_000);
+    await savedCard(t, customer);
   });
   afterAll(async () => {
     await matching(original.settings.matching);

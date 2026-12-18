@@ -1,16 +1,15 @@
+import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { errands, journalEntries, ledgerAccounts, paymentCards, payments, postings, refunds } from '../src/db/schema';
-import { LedgerService } from '../src/money/ledger.service';
-import { WalletService } from '../src/money/wallet.service';
+import { errands, paymentCards, payments } from '../src/db/schema';
 import {
   act,
   adminAs,
   balanceOf,
   createErrand,
   createTestApp,
-  fund,
+  moneyProbes,
   photo,
   savedCard,
   signIn,
@@ -41,32 +40,8 @@ describe('errands paid with a saved card', () => {
   });
   afterAll(() => t.close());
 
-  const trialBalance = () => t.app.get(WalletService).trialBalance();
+  const { trialBalance, paymentsFor, refundsFor, paidFor, heldFor, journal } = moneyProbes(() => t);
   const errandRow = async (id: string) => (await t.db.select().from(errands).where(eq(errands.id, id)))[0]!;
-  const paymentsFor = (errandId: string) =>
-    t.db.select().from(payments).where(eq(payments.errandId, errandId)).orderBy(payments.createdAt);
-  const refundsFor = async (errandId: string) =>
-    (
-      await t.db
-        .select({ refund: refunds, reference: payments.reference })
-        .from(refunds)
-        .innerJoin(payments, eq(payments.id, refunds.paymentId))
-        .where(eq(payments.errandId, errandId))
-    ).map((r) => ({ ...r.refund, reference: r.reference }));
-  /** Paid toward the errand and not in escrow or given back. */
-  const paidFor = (errandId: string) =>
-    t.app.get(LedgerService).balance(t.db, { type: 'errand_paid', ownerId: errandId }, 'NG');
-  const heldFor = (errandId: string) => t.app.get(WalletService).heldFor(errandId, 'NG');
-  /** What a journal did to each account, + for debits and - for credits. */
-  const journal = async (key: string) => {
-    const rows = await t.db
-      .select({ type: ledgerAccounts.type, amount: postings.amount })
-      .from(postings)
-      .innerJoin(journalEntries, eq(journalEntries.id, postings.journalId))
-      .innerJoin(ledgerAccounts, eq(ledgerAccounts.id, postings.accountId))
-      .where(eq(journalEntries.key, key));
-    return Object.fromEntries(rows.map((r) => [r.type, Number(r.amount)]));
-  };
   const pay = (who: Person, errandId: string, body: Record<string, unknown> = {}) =>
     request(t.http).post(`/v1/errands/${errandId}/pay`).set(who.headers).send(body);
   const confirmPayment = (who: Person, errandId: string, reference: string) =>
@@ -99,8 +74,7 @@ describe('errands paid with a saved card', () => {
 
   it('charges the card only when an agent accepts, and pays the agent from it as usual', async () => {
     const { customer, card, errand } = await sent();
-    // Sent with an empty wallet: nothing is taken until an agent accepts.
-    expect((await balanceOf(t, customer)).balanceKobo).toBe(0);
+    // Nothing is taken until an agent accepts.
     expect(await paymentsFor(errand.id)).toEqual([]);
     expect(await errandRow(errand.id)).toMatchObject({ payWith: 'card', cardId: card.id });
 
@@ -426,6 +400,53 @@ describe('errands paid with a saved card', () => {
     expect(await trialBalance()).toBe(0);
   });
 
+  it('tells an agent who loses the race to accept that it was taken, while the card is charged for the winner', async () => {
+    const { errand } = await sent();
+    const [first, second] = [await signIn(t, 'agent'), await signIn(t, 'agent')];
+    // The first agent's accept is with the provider, its answer not back yet.
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    const charge = t.payments.chargeCard.bind(t.payments);
+    vi.spyOn(t.payments, 'chargeCard').mockImplementationOnce(async (input) => {
+      await answered;
+      return charge(input);
+    });
+    const winning = act(t, first, errand.id, 'accept');
+    await expect.poll(async () => (await paymentsFor(errand.id)).length).toBe(1);
+    // The first to be paid for wins (docs/matching.md, M7): the other is told at once, and nothing is charged for them.
+    expect((await act(t, second, errand.id, 'accept', {}, 409)).error.code).toBe('errand_taken');
+    // The same agent tapping again (or their app asking again) is told it is being paid for: it may well be theirs.
+    expect((await act(t, first, errand.id, 'accept', {}, 409)).error.code).toBe('errand_being_paid');
+    answer();
+    await winning;
+    expect(await errandRow(errand.id)).toMatchObject({ status: 'accepted', agentId: first.userId });
+    expect((await paymentsFor(errand.id)).map((p) => p.status)).toEqual(['succeeded']);
+
+    // A charge whose answer was never marked lost (the server stopped mid-way, say) isn't on its way after a minute:
+    // the errand is being paid, and is still there to take once the payments run knows how it went.
+    const other = await sent();
+    const [stuck] = await t.db
+      .insert(payments)
+      .values({
+        userId: other.customer.userId,
+        countryCode: 'NG',
+        provider: t.payments.name,
+        reference: `je-${randomUUID()}`,
+        email: `${other.customer.userId}@customers.jiffoapp.com`,
+        purpose: 'errand',
+        method: 'card',
+        amountKobo: HELD,
+        errandId: other.errand.id,
+        cardId: other.card.id,
+        createdAt: new Date(Date.now() - 2 * MINUTE_MS),
+      })
+      .returning();
+    expect((await act(t, await signIn(t, 'agent'), other.errand.id, 'accept', {}, 409)).error.code).toBe(
+      'errand_being_paid',
+    );
+    await t.db.update(payments).set({ status: 'failed', completedAt: new Date() }).where(eq(payments.id, stuck!.id));
+  });
+
   it('closes an errand nobody paid for, after the wait', async () => {
     const { errand } = await sent();
     t.payments.nextCharge = 'declined';
@@ -525,20 +546,16 @@ describe('errands paid with a saved card', () => {
     expect(await trialBalance()).toBe(0);
   });
 
-  it("doesn't switch an errand paid from the wallet to a card", async () => {
+  it("doesn't switch an errand paid from the bank to a card", async () => {
     const customer = await signIn(t, 'customer');
     const card = await savedCard(t, customer);
-    await fund(t, customer, 1_000_000);
-    const errand = await createErrand(t, customer);
-    expect(
-      (
-        await request(t.http)
-          .put(`/v1/errands/${errand.id}/card`)
-          .set(customer.headers)
-          .send({ cardId: card.id })
-          .expect(409)
-      ).body.error.code,
-    ).toBe('not_paid_by_card');
+    const errand = await createErrand(t, customer, { payWith: 'transfer' });
+    const refused = await request(t.http)
+      .put(`/v1/errands/${errand.id}/card`)
+      .set(customer.headers)
+      .send({ cardId: card.id })
+      .expect(409);
+    expect(refused.body.error).toMatchObject({ code: 'not_paid_by_card', message: "This errand isn't paid by card" });
   });
 
   it('lets support charge the card for items bought but never locked', async () => {

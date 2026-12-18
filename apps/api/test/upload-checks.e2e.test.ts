@@ -8,7 +8,7 @@ import { CountriesService } from '../src/countries/countries.service';
 import { disputeEvidence, uploads } from '../src/db/schema';
 import { keptKey, UploadsService } from '../src/files/uploads.service';
 import { ProvidersService } from '../src/providers/providers.service';
-import { act, adminAs, createErrand, createTestApp, fund, signIn, type Person, type TestApp } from './helpers';
+import { act, adminAs, createErrand, createTestApp, savedCard, signIn, type Person, type TestApp } from './helpers';
 import { heicPhoto, photoWithLocation, pixelBomb, pngPhoto } from './images';
 
 /**
@@ -24,7 +24,7 @@ describe('upload checks', () => {
     t = await createTestApp();
     customer = await signIn(t, 'customer');
     agent = await signIn(t, 'agent');
-    await fund(t, customer, 20_000_000);
+    await savedCard(t, customer);
   });
   afterEach(() => {
     vi.restoreAllMocks();

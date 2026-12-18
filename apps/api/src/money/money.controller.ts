@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Put, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Post, Put, Query, UseGuards } from '@nestjs/common';
 import { z } from 'zod';
 import { Apps, AuthGuard, CurrentAuth } from '../auth/auth.guard';
 import { Signed } from '../auth/signed.guard';
@@ -6,20 +6,13 @@ import type { AuthContext } from '../auth/auth.types';
 import { ZodBody } from '../common/zod-body';
 import { RateLimit } from '../common/rate-limit';
 import { ErrandId } from '../common/params';
-import { notFound } from '../common/errors';
 import { PushService } from '../push/push.service';
 import { PayWithBody } from '../errands/errand-input';
 import { formatNaira } from '@jiffo/shared';
-import { DepositsService } from './deposits.service';
 import { PayoutsService } from './payouts.service';
 import { WalletService } from './wallet.service';
 
 const Kobo = z.number().int().positive().max(100_000_000_000);
-const DepositBody = z.object({
-  amountKobo: Kobo,
-  /** The app's key for this request: a repeated tap makes one top-up. */
-  requestId: z.string().uuid().optional(),
-});
 const WithdrawalBody = z.object({
   amountKobo: Kobo,
   speed: z.enum(['instant', 'scheduled']),
@@ -39,14 +32,12 @@ const Page = z.object({
   before: z.coerce.number().int().positive().optional(),
   limit: z.coerce.number().int().min(1).max(100).default(30),
 });
-const DepositId = new ParseUUIDPipe({ exceptionFactory: () => notFound('deposit_not_found', 'Top-up not found') });
 
 @Controller()
 @UseGuards(AuthGuard)
 export class MoneyController {
   constructor(
     private readonly wallet: WalletService,
-    private readonly deposits: DepositsService,
     private readonly payouts: PayoutsService,
     private readonly push: PushService,
   ) {}
@@ -60,24 +51,6 @@ export class MoneyController {
   @Get('wallet/transactions')
   history(@CurrentAuth() auth: AuthContext, @Query(new ZodBody(Page)) q: z.infer<typeof Page>) {
     return this.wallet.history(auth, q.before, q.limit);
-  }
-
-  @Post('wallet/deposits')
-  @Apps('customer')
-  deposit(@CurrentAuth() auth: AuthContext, @Body(new ZodBody(DepositBody)) body: z.infer<typeof DepositBody>) {
-    return this.deposits.create(auth, body.amountKobo, body.requestId);
-  }
-
-  @Get('wallet/deposits')
-  @Apps('customer')
-  listDeposits(@CurrentAuth() auth: AuthContext) {
-    return this.deposits.list(auth, 20);
-  }
-
-  @Get('wallet/deposits/:id')
-  @Apps('customer')
-  getDeposit(@CurrentAuth() auth: AuthContext, @Param('id', DepositId) id: string) {
-    return this.deposits.get(auth, id);
   }
 
   // Signed by the agent's phone, with their app PIN (docs/security-plan.md, A3, A5, A7).

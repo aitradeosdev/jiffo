@@ -435,6 +435,13 @@
       "when": 1797594373392,
       "tag": "0061_errand_bank_payments",
       "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "7",
+      "when": 1797606078593,
+      "tag": "0062_no_customer_wallet",
+      "breakpoints": true
     }
   ]
 }

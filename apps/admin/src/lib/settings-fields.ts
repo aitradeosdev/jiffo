@@ -92,7 +92,7 @@ export const SECTIONS: Section[] = [
       { path: 'timers.disputeResponseHours', label: 'Each side has to respond to a dispute within', kind: 'hours' },
       { path: 'timers.disputeDecisionHours', label: 'Support decides a dispute within', kind: 'hours' },
       { path: 'timers.bronzePayoutHoldHours', label: 'Bronze earnings held for', kind: 'hours' },
-      { path: 'timers.depositAccountMinutes', label: 'Top-up account number open for', kind: 'minutes' },
+      { path: 'timers.depositAccountMinutes', label: 'Transfer account number open for', kind: 'minutes' },
     ],
   },
   {
@@ -114,13 +114,6 @@ export const SECTIONS: Section[] = [
       { path: 'limits.otpPerDay', label: 'Sign-in codes per number or phone, in a day', kind: 'count' },
       { path: 'limits.otpResendSeconds', label: 'Wait before resending a code', kind: 'seconds' },
       { path: 'limits.otpTtlSeconds', label: 'Sign-in code works for', kind: 'seconds' },
-      { path: 'limits.minDepositKobo', label: 'Smallest top-up', kind: 'naira' },
-      {
-        path: 'limits.maxDepositKobo',
-        label: 'Largest top-up',
-        kind: 'optionalNaira',
-        help: 'Leave empty for no limit.',
-      },
       { path: 'limits.minWithdrawalKobo', label: 'Smallest withdrawal', kind: 'naira' },
       {
         path: 'limits.cardCheckKobo',

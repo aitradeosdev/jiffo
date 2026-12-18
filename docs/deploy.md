@@ -56,7 +56,7 @@ Open the invite link, choose a password and set up your authenticator app. As th
 3. **Settings, Providers.** For each: enter the keys, **Save**, **Test**, then **Switch on**.
    - **Storage** (needed: photos in chat, receipts, drop-offs). S3-compatible, such as Cloudflare R2's free tier: the bucket, region `auto`, the endpoint `https://<account id>.r2.cloudflarestorage.com`, and an API token's access key and secret.
    - **Maps** (needed: address search, prices and the map). Mapbox: a server token, a public `pk.` token for the apps, and optionally a public one restricted to the panel's address. Or Google Maps Platform.
-   - **Payments** (to top up wallets with test cards): Paystack's test secret key (`sk_test_`). A live key is refused here.
+   - **Payments** (to pay for errands with test cards): Paystack's test secret key (`sk_test_`). A live key is refused here.
    - **Push** (so offers ring with the agent app closed): Firebase's service account file.
 4. **Settings, Places:** draw a city and an area inside it, and switch both on. Errands are taken only inside an area that's on. Before a map key is in, paste this rough outline of Lagos as the city, and again as its area:
 

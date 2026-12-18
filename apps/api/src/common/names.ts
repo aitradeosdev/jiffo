@@ -10,6 +10,16 @@ export const nameWords = (text: string) =>
   );
 
 /**
+ * Whether a bank names an account the way the person names themselves in the app: any of their names among its
+ * words. Loose on purpose, as nobody checked a customer's name; only a sender that clearly isn't them stands out.
+ */
+export function senderIsNamed(sender: string, firstName: string | null, lastName: string | null) {
+  const words = nameWords(sender);
+  const names = [firstName, lastName].filter((n): n is string => !!n).map(plainName);
+  return names.length > 0 && names.some((n) => words.has(n));
+}
+
+/**
  * Whether a name (a bank account's, or the one in the app) belongs to the person on the ID's record: it has
  * at least two words, and every one of them is in the legal name. Banks and apps drop middle names, but they
  * can't add a name that isn't on the record.

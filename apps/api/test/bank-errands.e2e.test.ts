@@ -1,16 +1,15 @@
 import { and, eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { errandEvents, errands, journalEntries, ledgerAccounts, payments, postings, refunds } from '../src/db/schema';
-import { LedgerService } from '../src/money/ledger.service';
+import { errandEvents, errands } from '../src/db/schema';
 import { RealtimeGateway } from '../src/realtime/realtime.gateway';
-import { WalletService } from '../src/money/wallet.service';
 import {
   act,
   adminAs,
   balanceOf,
   createErrand,
   createTestApp,
+  moneyProbes,
   deliverWebhook,
   photo,
   savedCard,
@@ -43,32 +42,8 @@ describe('errands paid by bank transfer or USSD', () => {
   });
   afterAll(() => t.close());
 
-  const trialBalance = () => t.app.get(WalletService).trialBalance();
+  const { trialBalance, paymentsFor, refundsFor, paidFor, heldFor, journal } = moneyProbes(() => t);
   const errandRow = async (id: string) => (await t.db.select().from(errands).where(eq(errands.id, id)))[0]!;
-  const paymentsFor = (errandId: string) =>
-    t.db.select().from(payments).where(eq(payments.errandId, errandId)).orderBy(payments.createdAt);
-  const refundsFor = async (errandId: string) =>
-    (
-      await t.db
-        .select({ refund: refunds, reference: payments.reference })
-        .from(refunds)
-        .innerJoin(payments, eq(payments.id, refunds.paymentId))
-        .where(eq(payments.errandId, errandId))
-    ).map((r) => ({ ...r.refund, reference: r.reference }));
-  /** Paid toward the errand and not in escrow or given back. */
-  const paidFor = (errandId: string) =>
-    t.app.get(LedgerService).balance(t.db, { type: 'errand_paid', ownerId: errandId }, 'NG');
-  const heldFor = (errandId: string) => t.app.get(WalletService).heldFor(errandId, 'NG');
-  /** What a journal did to each account, + for debits and - for credits. */
-  const journal = async (key: string) => {
-    const rows = await t.db
-      .select({ type: ledgerAccounts.type, amount: postings.amount })
-      .from(postings)
-      .innerJoin(journalEntries, eq(journalEntries.id, postings.journalId))
-      .innerJoin(ledgerAccounts, eq(ledgerAccounts.id, postings.accountId))
-      .where(eq(journalEntries.key, key));
-    return Object.fromEntries(rows.map((r) => [r.type, Number(r.amount)]));
-  };
   const pay = (who: Person, errandId: string, body: Record<string, unknown> = {}) =>
     request(t.http).post(`/v1/errands/${errandId}/pay`).set(who.headers).send(body);
   const look = async (who: Person, errandId: string) =>
@@ -135,7 +110,7 @@ describe('errands paid by bank transfer or USSD', () => {
     return ready;
   }
 
-  it('lets the development auto-pay pay a transfer or USSD code with no screen open, as for top-ups', async () => {
+  it('lets the development auto-pay pay a transfer or USSD code with no screen open, as it would after its delay', async () => {
     const byTransfer = await sent();
     const transfer = (await pay(byTransfer.customer, byTransfer.errand.id, { method: 'transfer' }).expect(200)).body;
     const byUssd = await sent({ payWith: 'ussd' });

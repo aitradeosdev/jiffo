@@ -3,14 +3,15 @@ import { and, eq, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { CountriesService } from '../src/countries/countries.service';
-import { adminAudit, deposits, devices, otpChallenges, payoutAccounts, riskFlags } from '../src/db/schema';
+import { adminAudit, devices, otpChallenges, payments, payoutAccounts, riskFlags } from '../src/db/schema';
 import { RiskFlagsService } from '../src/risk/risk-flags.service';
 import {
   act,
   adminAs,
   createErrand,
   createTestApp,
-  fund,
+  deliverWebhook,
+  savedCard,
   LAGOS_STOPS,
   passSelfie,
   signed,
@@ -94,7 +95,7 @@ describe('fraud flags and the Risk queue', () => {
 
   it('flags errands to carry cash, to send money to an account, or that end where they start, and lets them run', async () => {
     const customer = await signIn(t, 'customer');
-    await fund(t, customer, 5_000_000);
+    await savedCard(t, customer);
     const cash = await createErrand(t, customer, { description: 'Withdraw 20k cash from the ATM and bring it to me' });
     const send = await createErrand(t, customer, {
       description: 'Collect the money from my uncle and send it to my account 0123456789',
@@ -133,7 +134,7 @@ describe('fraud flags and the Risk queue', () => {
     expect(shared!.people.map((p) => p.id).sort()).toEqual([customer.userId, agent.userId].sort());
 
     // Until staff clear it, matching keeps the two apart (docs/matching.md, M1).
-    await fund(t, customer);
+    await savedCard(t, customer);
     const errand = await createErrand(t, customer);
     expect((await act(t, agent, errand.id, 'accept', {}, 409)).error.code).toBe('unavailable');
     await t.db.update(riskFlags).set({ status: 'cleared' }).where(eq(riskFlags.id, shared!.id));
@@ -177,15 +178,20 @@ describe('fraud flags and the Risk queue', () => {
     expect(JSON.stringify(flag)).not.toContain(accountNumber);
   });
 
-  it("flags an errand whose customer topped up from a bank account in the agent's name", async () => {
+  it("flags an errand whose customer paid from a bank account in the agent's name", async () => {
     const agent = await agentWithAccount(`0${uniqueDigits(9)}`);
     const customer = await signIn(t, 'customer');
-    const depositId = await fund(t, customer);
-    await t.db
-      .update(deposits)
-      .set({ senderName: 'BAKARE TUNDE', senderMismatch: true })
-      .where(eq(deposits.id, depositId));
-    const errand = await createErrand(t, customer);
+    // Paid by transfer, from an account the bank names as the agent's: not the customer's own name.
+    const errand = await createErrand(t, customer, { payWith: 'transfer' });
+    const asked = await request(t.http)
+      .post(`/v1/errands/${errand.id}/pay`)
+      .set(customer.headers)
+      .send({ method: 'transfer' })
+      .expect(200);
+    const { reference } = asked.body.payment;
+    await deliverWebhook(t, t.payments.pay(reference, { senderName: 'BAKARE TUNDE' })).expect(200);
+    const [paid] = await t.db.select().from(payments).where(eq(payments.reference, reference));
+    expect(paid).toMatchObject({ senderName: 'BAKARE TUNDE', senderBank: 'Test Bank', senderMismatch: true });
     await act(t, agent, errand.id, 'accept');
     const [flag] = await flagsFor({ errand: errand.id });
     expect(flag).toMatchObject({ kind: 'pair_shared_bank' });
@@ -193,16 +199,42 @@ describe('fraud flags and the Risk queue', () => {
 
     // Another agent, whose name the customer's bank didn't show, isn't flagged with them.
     const other = await signIn(t, 'agent');
+    await savedCard(t, customer);
     const next = await createErrand(t, customer);
     await act(t, other, next.id, 'accept');
     expect(await flagsFor({ errand: next.id })).toEqual([]);
+  });
+
+  it("doesn't count a transfer from the customer's own account, or a card, against anyone", async () => {
+    const agent = await agentWithAccount(`0${uniqueDigits(9)}`);
+    // The customer shares the agent's surname, and pays from an account in their own name.
+    const customer = await signIn(t, 'customer', { firstName: 'Kemi' });
+    await request(t.http).patch('/v1/me').set(customer.headers).send({ lastName: 'Bakare' }).expect(200);
+    const errand = await createErrand(t, customer, { payWith: 'transfer' });
+    const asked = await request(t.http)
+      .post(`/v1/errands/${errand.id}/pay`)
+      .set(customer.headers)
+      .send({ method: 'transfer' })
+      .expect(200);
+    const { reference } = asked.body.payment;
+    await deliverWebhook(t, t.payments.pay(reference, { senderName: 'BAKARE KEMI' })).expect(200);
+    const [paid] = await t.db.select().from(payments).where(eq(payments.reference, reference));
+    expect(paid).toMatchObject({ senderName: 'BAKARE KEMI', senderMismatch: false });
+    await act(t, agent, errand.id, 'accept');
+    expect(await flagsFor({ errand: errand.id })).toEqual([]);
+    // A card's payment has no sender at all.
+    await savedCard(t, customer);
+    const byCard = await createErrand(t, customer);
+    await act(t, await signIn(t, 'agent'), byCard.id, 'accept');
+    const [charged] = await t.db.select().from(payments).where(eq(payments.errandId, byCard.id));
+    expect(charged).toMatchObject({ method: 'card', senderName: null, senderBank: null, senderMismatch: false });
   });
 
   it('flags the same customer and agent pairing again and again, and adds their later errands to it', async () => {
     withRisk({ repeatPairingErrands: 2, repeatPairingDays: 30 });
     const customer = await signIn(t, 'customer');
     const agent = await signIn(t, 'agent');
-    await fund(t, customer, 5_000_000);
+    await savedCard(t, customer);
     const first = await createErrand(t, customer);
     await act(t, agent, first.id, 'accept');
     expect(await flagsFor({ person: agent.userId })).toEqual([]);
@@ -222,7 +254,7 @@ describe('fraud flags and the Risk queue', () => {
     withRisk({ fastHighValueKobo: 200_000, fastErrandMinutes: 10 });
     const customer = await signIn(t, 'customer');
     const agent = await signIn(t, 'agent');
-    await fund(t, customer, 5_000_000);
+    await savedCard(t, customer);
     const quick = await createErrand(t, customer, { feeKobo: 250_000 });
     await complete(customer, agent, quick.id);
     const [flag] = await flagsFor({ errand: quick.id });
@@ -254,7 +286,7 @@ describe('fraud flags and the Risk queue', () => {
 
   it('lets operations decide the Risk queue and verification the shared accounts, with a reason, logged', async () => {
     const customer = await signIn(t, 'customer');
-    await fund(t, customer);
+    await savedCard(t, customer);
     const errand = await createErrand(t, customer, { description: 'Bring cash from my POS shop to the house' });
     const [risk] = await flagsFor({ errand: errand.id });
     const installKey = randomUUID();
@@ -294,7 +326,7 @@ describe('fraud flags and the Risk queue', () => {
 
   it('lists decided flags by when they were decided, latest first', async () => {
     const customer = await signIn(t, 'customer');
-    await fund(t, customer);
+    await savedCard(t, customer);
     const older = await createErrand(t, customer, { description: 'Bring cash from the ATM' });
     const newer = await createErrand(t, customer, { description: 'Bring cash from the POS' });
     const [a] = await flagsFor({ errand: older.id });
@@ -371,7 +403,7 @@ describe('fraud flags and the Risk queue', () => {
 
   it('refuses a staff member deciding a flag about their own app account', async () => {
     const customer = await signIn(t, 'customer');
-    await fund(t, customer);
+    await savedCard(t, customer);
     const errand = await createErrand(t, customer, { description: 'Withdraw cash for me at the ATM' });
     const [flag] = await flagsFor({ errand: errand.id });
     const self = await adminAs(t, 'operations', { phone: customer.phone });

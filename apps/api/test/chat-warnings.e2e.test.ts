@@ -3,7 +3,17 @@ import { eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { disputeEvidence } from '../src/db/schema';
-import { act, adminAs, createErrand, createTestApp, fund, photo, signIn, type Person, type TestApp } from './helpers';
+import {
+  act,
+  adminAs,
+  createErrand,
+  createTestApp,
+  savedCard,
+  photo,
+  signIn,
+  type Person,
+  type TestApp,
+} from './helpers';
 
 interface Seen {
   id: number;
@@ -24,7 +34,7 @@ describe('chat warnings', () => {
   beforeAll(async () => {
     t = await createTestApp();
     [customer, agent] = await Promise.all([signIn(t, 'customer'), signIn(t, 'agent')]);
-    await fund(t, customer, 20_000_000);
+    await savedCard(t, customer);
     errandId = (await createErrand(t, customer)).id;
     await act(t, agent, errandId, 'accept');
   });

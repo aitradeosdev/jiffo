@@ -296,7 +296,7 @@ const CountrySettingsObject = z.object({
     disputeResponseHours: minutes,
     disputeDecisionHours: minutes,
     bronzePayoutHoldHours: minutes,
-    /** How long the one-time account number for a bank-transfer top-up stays open. */
+    /** How long the one-time account number for paying an errand by bank transfer stays open. */
     depositAccountMinutes: minutes.default(30),
     /** How long an errand whose card was turned down waits for the customer to pay before it is closed. */
     paymentWaitMinutes: minutes.max(1_440).default(60),
@@ -317,9 +317,6 @@ const CountrySettingsObject = z.object({
     otpPerDay: z.number().int().min(1).max(100).default(10),
     otpResendSeconds: z.number().int().positive(),
     otpTtlSeconds: z.number().int().positive(),
-    minDepositKobo: kobo.default(10_000),
-    /** No deposit limit by default; admin can set one. */
-    maxDepositKobo: kobo.nullable().default(null),
     minWithdrawalKobo: kobo.default(10_000),
     /**
      * What adding a card costs the customer, paid on the provider's page and given straight back. No less than
@@ -605,8 +602,6 @@ export const NIGERIA_DEFAULT_SETTINGS: CountrySettings = {
     otpPerDay: 10,
     otpResendSeconds: 60,
     otpTtlSeconds: 300,
-    minDepositKobo: 10_000,
-    maxDepositKobo: null,
     minWithdrawalKobo: 10_000,
     cardCheckKobo: 5_000,
     maxSavedCards: 5,
@@ -639,11 +634,7 @@ export function publicSettings(s: CountrySettings) {
     },
     timers: s.timers,
     /** Only the amounts the apps check before sending; fraud limits stay on the server. */
-    wallet: {
-      minDepositKobo: s.limits.minDepositKobo,
-      maxDepositKobo: s.limits.maxDepositKobo,
-      minWithdrawalKobo: s.limits.minWithdrawalKobo,
-    },
+    wallet: { minWithdrawalKobo: s.limits.minWithdrawalKobo },
     /** What adding a card costs (given straight back) and how many a customer can keep, for the app to say. */
     cards: { checkKobo: s.limits.cardCheckKobo, maxSaved: s.limits.maxSavedCards },
     identity: {

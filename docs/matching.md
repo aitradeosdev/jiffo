@@ -87,6 +87,7 @@ This follows Uber's batched matching. Uber says it waits "just a few seconds" af
 
 - An offer is accepted with a single conditional database update. It succeeds only if the offer is still open, is addressed to this agent and hasn't expired, and the errand is still unassigned. Then the fee is locked in escrow in the same transaction (security plan L4).
 - In the broadcast fallback (M8), the first committed update wins. Everyone else immediately sees "This errand was taken."
+- An errand paid by card is charged as the agent accepts, just before that update. While the charge is with the payments provider, anyone else accepting is also told it was taken. If the provider's answer is lost, the errand stays open: agents are told a payment is going through until the payments run finds out how it went.
 - Test: 50 accept requests at once from different agents produce exactly one assignment and one escrow lock.
 
 ## Radius steps and last resort (M8)

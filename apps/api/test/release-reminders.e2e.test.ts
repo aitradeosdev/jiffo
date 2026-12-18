@@ -4,7 +4,17 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { CountriesService } from '../src/countries/countries.service';
 import { adminAudit, errands } from '../src/db/schema';
 import type { ErrandTimerJob } from '../src/timers/errand-timers';
-import { act, adminAs, createErrand, createTestApp, fund, photo, signIn, type Person, type TestApp } from './helpers';
+import {
+  act,
+  adminAs,
+  createErrand,
+  createTestApp,
+  savedCard,
+  photo,
+  signIn,
+  type Person,
+  type TestApp,
+} from './helpers';
 
 const HOUR = 3_600_000;
 
@@ -21,7 +31,7 @@ describe('drop-off photos awaiting approval', () => {
   beforeAll(async () => {
     t = await createTestApp();
     [customer, agent] = await Promise.all([signIn(t, 'customer'), signIn(t, 'agent')]);
-    await fund(t, customer, 50_000_000);
+    await savedCard(t, customer);
     ops = await adminAs(t, 'operations');
     for (const person of [customer, agent]) {
       await request(t.http)

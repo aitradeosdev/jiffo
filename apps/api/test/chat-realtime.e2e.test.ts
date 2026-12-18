@@ -7,7 +7,7 @@ import {
   act,
   createErrand,
   createTestApp,
-  fund,
+  savedCard,
   randomIp,
   randomPhone,
   signIn,
@@ -24,7 +24,7 @@ describe('chat, realtime and push', () => {
   beforeAll(async () => {
     t = await createTestApp();
     [customer, agent] = await Promise.all([signIn(t, 'customer'), signIn(t, 'agent')]);
-    await fund(t, customer, 50_000_000);
+    await savedCard(t, customer);
     for (const [person, token] of [
       [customer, 'customer-push-token-1'],
       [agent, 'agent-push-token-1'],
@@ -152,7 +152,7 @@ describe('chat, realtime and push', () => {
 
   it('clears push tokens the provider reports as dead, and stops pushing after logout', async () => {
     const person = await signIn(t, 'customer');
-    await fund(t, person);
+    await savedCard(t, person);
     await request(t.http)
       .put('/v1/devices/current/push-token')
       .set(person.headers)

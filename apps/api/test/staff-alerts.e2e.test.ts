@@ -6,7 +6,7 @@ import type { AdminContext } from '../src/admin/admin.types';
 import { StaffOversightService } from '../src/admin/staff-oversight.service';
 import { CountriesService } from '../src/countries/countries.service';
 import { alerts } from '../src/db/schema';
-import { adminAs, createTestApp, fund, signIn, type TestApp } from './helpers';
+import { adminAs, createTestApp, savedCard, signIn, type TestApp } from './helpers';
 
 type Admin = Awaited<ReturnType<typeof adminAs>>;
 interface StaffAlert {
@@ -111,7 +111,7 @@ describe('alerts about staff', () => {
   it('raises one for an adjustment to an app account linked to a staff member', async () => {
     security(allDay);
     const customer = await signIn(t, 'customer');
-    await fund(t, customer, 100_000);
+    await savedCard(t, customer);
     // Someone on the team uses Jiffo with this phone.
     const teammate = await adminAs(t, 'support', { phone: customer.phone });
     await adjust(finance, customer.userId);

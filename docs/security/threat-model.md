@@ -14,7 +14,7 @@ Copy everything below the line.
 
 **What it touches.** Tick what applies:
 
-- [ ] Money: balances, top-ups, holds, payouts, fees
+- [ ] Money: balances, payments, holds, payouts, fees
 - [ ] Sign-in, sessions or devices
 - [ ] Personal details: names, phone numbers, ID numbers, bank details, photos, locations
 - [ ] Admin powers

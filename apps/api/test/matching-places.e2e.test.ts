@@ -5,7 +5,16 @@ import { DEFAULT_MATCHING_SETTINGS } from '@jiffo/shared';
 import { agentPresence, errandOffers, errands } from '../src/db/schema';
 import { AgentLocations } from '../src/matching/agent-locations';
 import { RealtimeGateway } from '../src/realtime/realtime.gateway';
-import { adminAs, approved, createErrand, createTestApp, fund, signIn, type Person, type TestApp } from './helpers';
+import {
+  adminAs,
+  approved,
+  createErrand,
+  createTestApp,
+  savedCard,
+  signIn,
+  type Person,
+  type TestApp,
+} from './helpers';
 
 const box = (west: number, south: number, east: number, north: number) => ({
   type: 'Polygon' as const,
@@ -94,7 +103,7 @@ describe('Matching per place', () => {
     original = (await admin('get', '/settings?country=NG').expect(200)).body;
     expect((await country({ ...DEFAULT_MATCHING_SETTINGS })).status).toBe(200);
     customer = await signIn(t, 'customer');
-    await fund(t, customer, 100_000_000);
+    await savedCard(t, customer);
     const states = (await admin('get', '/states?country=NG').expect(200)).body as Array<{ id: string; code: string }>;
     const state = states.find((s) => s.code === 'KD')!.id;
     const city = (await admin('post', '/cities').send({ stateId: state, name: 'Kaduna', boundary: KADUNA }).expect(201))

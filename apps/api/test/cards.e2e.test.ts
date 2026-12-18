@@ -2,19 +2,20 @@ import { randomUUID } from 'node:crypto';
 import { and, eq, gt, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import {
-  journalEntries,
-  ledgerAccounts,
-  paymentCards,
-  payments,
-  postings,
-  refunds,
-  settingsVersions,
-} from '../src/db/schema';
+import { paymentCards, payments, refunds, settingsVersions } from '../src/db/schema';
 import { PaymentsProviderError } from '../src/adapters/payments';
 import { returnAllowed } from '../src/money/cards.service';
 import { ReconciliationService } from '../src/money/reconciliation.service';
-import { adminAs, approved, createTestApp, deliverWebhook, signIn, type Person, type TestApp } from './helpers';
+import {
+  adminAs,
+  approved,
+  createTestApp,
+  deliverWebhook,
+  moneyProbes,
+  signIn,
+  type Person,
+  type TestApp,
+} from './helpers';
 
 /** The customer app's way back from the payment page. */
 const RETURN_TO = 'jiffo://payment-done';
@@ -69,16 +70,7 @@ describe('saved cards', () => {
     expect(all).toHaveLength(1);
     return all[0]!;
   };
-  /** What a journal did to each account, + for debits and - for credits. */
-  const journal = async (key: string) => {
-    const rows = await t.db
-      .select({ type: ledgerAccounts.type, amount: postings.amount })
-      .from(postings)
-      .innerJoin(journalEntries, eq(journalEntries.id, postings.journalId))
-      .innerJoin(ledgerAccounts, eq(ledgerAccounts.id, postings.accountId))
-      .where(eq(journalEntries.key, key));
-    return Object.fromEntries(rows.map((r) => [r.type, Number(r.amount)]));
-  };
+  const { journal } = moneyProbes(() => t);
   const alerts = async (kind: string) =>
     (
       (await request(t.http).get('/v1/admin/alerts?country=NG').set(finance.headers).expect(200)).body as {

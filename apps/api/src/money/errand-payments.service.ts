@@ -10,7 +10,7 @@ import { APP_CONFIG, type AppConfig } from '../config/app-config';
 import { CountriesService } from '../countries/countries.service';
 import { ProvidersService } from '../providers/providers.service';
 import { cardExpired } from './cards.service';
-import { errandPaid } from './errand-money';
+import { errandPaid, isTipped } from './errand-money';
 import { LedgerService } from './ledger.service';
 import { ERRAND_PAYMENT_PREFIX, PaymentsService } from './payments.service';
 
@@ -24,12 +24,22 @@ export type ChargeOutcome =
   | { status: 'declined'; reason: string }
   /** The customer's bank wants them to confirm it, on this page. */
   | { status: 'action'; reference: string; actionUrl: string }
-  /** Another charge for the errand is going through, or its answer was lost: the payments run finds out. */
-  | { status: 'busy' }
+  /**
+   * Another charge for the errand is going through: `inFlight` while it is with the provider for whoever asked
+   * (`acceptingAgentId`: the agent, if it is for an accept), otherwise its answer was lost, and the payments run
+   * finds out how it went.
+   */
+  | { status: 'busy'; inFlight: boolean; acceptingAgentId: string | null }
   /** The provider's answer didn't come: the payments run finds out how it went. */
   | { status: 'unknown' };
 
 type PaymentRow = typeof payments.$inferSelect;
+
+/** Longer than any card charge takes to be answered and recorded: the adapters give up on the provider at 20s. */
+const CHARGE_ANSWER_MS = 60_000;
+
+/** A pending card charge still with the provider for whoever asked: its answer neither lost nor overdue. */
+const chargeInFlight = (p: PaymentRow) => !p.unansweredAt && Date.now() - p.createdAt.getTime() < CHARGE_ANSWER_MS;
 
 /** How the customer pays for something an errand needs: a saved card, or from their bank. */
 export type PayChoice = { method: 'card'; cardId?: string } | { method: 'transfer' } | { method: 'ussd'; bank: string };
@@ -94,7 +104,9 @@ const DECLINED: Record<string, string> = {
 };
 
 /** What the customer in front of the app is told when their card didn't pay for what they asked. */
-export function chargeRefusal(outcome: Exclude<ChargeOutcome, { status: 'paid' }>): ApiError {
+export function chargeRefusal(
+  outcome: Exclude<ChargeOutcome, { status: 'paid' }> | Exclude<BankOutcome, { status: 'waiting' }>,
+): ApiError {
   switch (outcome.status) {
     case 'declined':
       return conflict('card_declined', DECLINED[outcome.reason] ?? 'Your card was declined. Try another card.', {
@@ -141,7 +153,8 @@ export class ErrandPaymentsService {
   /**
    * Charges the errand's card (or `cardId`) `amountKobo`. `seen` is the errand as the caller found it short: a
    * charge is made only while it still stands. `present`: the customer is in the app to confirm a charge their
-   * bank asks about; with nobody there, such a charge counts as turned down.
+   * bank asks about; with nobody there, such a charge counts as turned down. `acceptingAgentId`: the agent accepting,
+   * when that is what it pays for.
    */
   async charge(input: {
     errandId: string;
@@ -150,6 +163,7 @@ export class ErrandPaymentsService {
     seen: { version: number; paidKobo: number };
     present: boolean;
     cardId?: string;
+    acceptingAgentId?: string;
   }): Promise<ChargeOutcome> {
     // One waiting on the customer's bank may have been confirmed since: its money counts before another charge.
     const [waiting] = await this.db
@@ -170,11 +184,16 @@ export class ErrandPaymentsService {
       if (!errand || errand.version !== input.seen.version) return { outcome: { status: 'changed' } };
       const paidKobo = await this.ledger.balance(tx, errandPaid(errand.id), errand.countryCode);
       if (paidKobo !== input.seen.paidKobo) return { outcome: { status: 'changed' } };
+      // An errand is tipped once. A tip passes straight on to the agent, so the paid balance can't show one came in.
+      if (input.purpose === 'tip' && (await isTipped(tx, errand.id))) return { outcome: { status: 'changed' } };
       const cardId = input.cardId ?? errand.cardId;
       const [pending] = await tx.select().from(payments).where(this.pendingCharge(errand.id));
       if (pending) {
         // On its way, or its answer lost: nothing more until the payments run knows how it went.
-        if (!pending.checkoutUrl) return { outcome: { status: 'busy' } };
+        if (!pending.checkoutUrl) {
+          const inFlight = chargeInFlight(pending);
+          return { outcome: { status: 'busy', inFlight, acceptingAgentId: pending.acceptingAgentId } };
+        }
         // Waiting for the customer to confirm with their bank: the same one, while they are here for it and it is
         // for the same thing (a different tip, say, is a new charge).
         if (
@@ -221,6 +240,7 @@ export class ErrandPaymentsService {
           amountKobo: input.amountKobo,
           errandId: errand.id,
           cardId: card.id,
+          acceptingAgentId: input.acceptingAgentId ?? null,
         })
         .returning();
       return { payment: payment!, card, via };
@@ -241,7 +261,7 @@ export class ErrandPaymentsService {
       this.logger.warn(
         `Charge ${payment.reference} for errand ${input.errandId} unanswered: ${(error as Error).message}`,
       );
-      return { status: 'unknown' };
+      return this.unanswered(payment.id);
     }
     if (result.status === 'failed') {
       await this.closeOpen(payment.id, 'declined');
@@ -256,7 +276,7 @@ export class ErrandPaymentsService {
       await this.db.update(payments).set({ checkoutUrl: result.actionUrl }).where(eq(payments.id, payment.id));
       return { status: 'action', reference: payment.reference, actionUrl: result.actionUrl };
     }
-    if (result.status === 'pending') return { status: 'unknown' };
+    if (result.status === 'pending') return this.unanswered(payment.id);
     // Taken: recorded from what the provider says of it.
     try {
       const synced = await this.payments.sync(payment.reference);
@@ -264,6 +284,19 @@ export class ErrandPaymentsService {
     } catch (error) {
       this.logger.warn(`Charge ${payment.reference} not recorded yet: ${(error as Error).message}`);
     }
+    return this.unanswered(payment.id);
+  }
+
+  /**
+   * A charge whose answer didn't come: marked, so it no longer reads as on its way for whoever asked
+   * (chargeInFlight), and left for the payments run.
+   */
+  private async unanswered(paymentId: string): Promise<ChargeOutcome> {
+    await this.db
+      .update(payments)
+      .set({ unansweredAt: new Date() })
+      .where(and(eq(payments.id, paymentId), eq(payments.status, 'pending')))
+      .catch((error: Error) => this.logger.warn(`Charge ${paymentId} not marked unanswered: ${error.message}`));
     return { status: 'unknown' };
   }
 
