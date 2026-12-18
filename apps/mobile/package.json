@@ -67,6 +67,7 @@
     "web": "expo start --web",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "check:sdk": "expo install --check",
     "export:web": "expo export --clear --platform web --output-dir dist/customer && APP_VARIANT=agent expo export --clear --platform web --output-dir dist/agent",
     "sync:art": "node scripts/sync-prototype-art.mjs"
   },

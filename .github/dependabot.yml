@@ -7,8 +7,31 @@ updates:
       interval: weekly
     open-pull-requests-limit: 5
     groups:
+      # Nest's packages only work at the same major version. A package joins the first group it matches, so this
+      # comes before dev-tools, which would otherwise take @nestjs/cli and @nestjs/testing.
+      nestjs:
+        patterns: ['@nestjs/*']
       dev-tools:
         dependency-type: development
+    # The app is built against the exact versions its Expo SDK sets for these, and the panel uses the app's React.
+    # They move together, with `npx expo install --fix` or an SDK upgrade, never one by one
+    # (docs/security/dependencies.md). CI fails if one doesn't match the SDK.
+    ignore:
+      - dependency-name: expo
+      - dependency-name: 'expo-*'
+      - dependency-name: '@expo/*'
+      - dependency-name: react
+      - dependency-name: react-dom
+      - dependency-name: react-native
+      - dependency-name: react-native-gesture-handler
+      - dependency-name: react-native-maps
+      - dependency-name: react-native-reanimated
+      - dependency-name: react-native-safe-area-context
+      - dependency-name: react-native-screens
+      - dependency-name: react-native-svg
+      - dependency-name: react-native-web
+      - dependency-name: react-native-worklets
+      - dependency-name: lottie-react-native
   - package-ecosystem: github-actions
     directory: /
     schedule:

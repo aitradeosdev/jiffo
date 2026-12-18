@@ -18,7 +18,15 @@ How Jiffo keeps track of the code it uses from others (docs/security-plan.md, R1
   (`.github/dependabot.yml`). Build and test tools come grouped in one pull request. So do the actions, since
   CodeQL's init and analyze steps fail unless they're on the same version. Each action is pinned to a commit,
   with its version in a comment; before merging an update, check that the commit is the one the release's tag
-  points to.
+  points to. Nest's packages also come together, as they only work at the same major version.
+- **The app's Expo packages.** The app is built against the exact versions its Expo SDK sets for React, React
+  Native, the `expo-*` packages and a few others (`apps/mobile/node_modules/expo/bundledNativeModules.json`). The
+  panel uses the app's React version. Dependabot leaves these alone (the `ignore` list in `.github/dependabot.yml`),
+  because moving one of them on its own passes every check and then fails on phones. CI fails if one doesn't match
+  the SDK installed (`pnpm --filter @jiffo/mobile check:sdk`, run offline). To take the SDK's newer patches, run
+  `npx expo install --fix` in `apps/mobile` before a phone build; the same check run online lists them. A new SDK is
+  an upgrade of its own (Expo's upgrade guide), then a new build of both apps. The audit in CI still fails on an
+  advisory in any of these packages.
 - **Code and secret scanning.** CodeQL (security-extended queries) and gitleaks run on every push, every pull
   request and once a week (`.github/workflows/security.yml`). GitHub's own secret scanning, with push
   protection, is on for the repository.
