@@ -14,7 +14,8 @@ import { recentPlaces } from '@/errands/past';
 import { isActive, type ErrandView } from '@/errands/types';
 import { liveSchedule, whenLabel } from '@/errands/when';
 import { useCurrentLocation } from '@/location';
-import { naira } from '@/money';
+import type { SavedCard } from '@/payments/cards';
+import { payableCards } from '@/payments/errand-pay';
 import { useColors } from '@/theme/theme';
 import { fonts } from '@/theme/tokens';
 import { Button, Text, Wordmark } from '@/ui/kit';
@@ -45,10 +46,10 @@ function CustomerHome() {
   const insets = useSafeAreaInsets();
   const { config } = useCountryConfig();
   const { draft, update, reset } = useDraft();
-  const wallet = useResource<{ balanceKobo: number }>('/v1/wallet');
   const errands = useResource<ErrandView[]>('/v1/errands?limit=5');
+  // Whether the customer has a card to pay with yet: until then, a nudge to add one.
+  const cards = useResource<{ cards: SavedCard[] }>('/v1/payment-methods');
   useRealtimeEvent('errand.updated', errands.reloadSoon);
-  useRealtimeEvent('wallet.updated', wallet.reloadSoon);
   const location = useCurrentLocation();
   const map = useRef<MapHandle>(null);
   const [areaHeight, setAreaHeight] = useState(0);
@@ -100,14 +101,6 @@ function CustomerHome() {
       <FloatPill label="Jiffo" style={{ top: insets.top + 14, left: 16 }}>
         <Wordmark height={24} />
       </FloatPill>
-      <FloatPill
-        label={`Wallet, ${wallet.data ? naira(wallet.data.balanceKobo) : 'loading'}`}
-        onPress={() => router.push('/wallet')}
-        style={{ top: insets.top + 14, right: 16 }}
-      >
-        <Icon name="wallet" size={17} />
-        <Text style={styles.pillText}>{wallet.data ? naira(wallet.data.balanceKobo) : '…'}</Text>
-      </FloatPill>
       <Animated.View style={[styles.locate, riding]} pointerEvents={sheetHeight > room - 100 ? 'none' : 'box-none'}>
         <Fab icon="locate" label="Show my location" onPress={recenter} style={styles.inPlace} />
       </Animated.View>
@@ -127,21 +120,21 @@ function CustomerHome() {
             />
           ) : null}
 
-          {wallet.data && wallet.data.balanceKobo === 0 && !live.length ? (
+          {cards.data && !payableCards(cards.data.cards).length && !live.length ? (
             <Pressable
               accessibilityRole="button"
-              onPress={() => router.push('/topup')}
+              onPress={() => router.push('/payment-methods')}
               style={[styles.addcard, { backgroundColor: c.brandSoft }]}
             >
               <View style={[styles.ico, { backgroundColor: c.surface }]}>
-                <Icon name="bank" size={19} color={c.brandInk} />
+                <Icon name="paycard" size={19} color={c.brandInk} />
               </View>
               <View style={{ flex: 1, gap: 2 }}>
                 <Text variant="label" style={{ fontSize: 15 }}>
-                  Add money to request your first errand
+                  Add a card to pay in a tap
                 </Text>
                 <Text variant="note" tone="ink2">
-                  Transfer from any bank app
+                  Or pay by bank transfer or USSD when you send an errand
                 </Text>
               </View>
               <Icon name="chev" size={18} />
@@ -275,7 +268,6 @@ const styles = StyleSheet.create({
   fill: { flex: 1, overflow: 'hidden' },
   locate: { position: 'absolute', zIndex: 4, right: 16, bottom: 12, width: 44, height: 44 },
   inPlace: { position: 'relative' },
-  pillText: { fontFamily: fonts.bold, fontSize: 14, fontVariant: ['tabular-nums'] },
   ico: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
   addcard: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12, borderRadius: 14 },
   whereto: {

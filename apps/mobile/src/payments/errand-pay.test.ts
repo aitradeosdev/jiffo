@@ -49,16 +49,19 @@ describe('paying for errands with a card', () => {
     expect(payableCards(cards).map((c) => c.id)).toEqual(['c', 'a']);
   });
 
-  it('pays a new errand with the card picked, else the default card, else the wallet', () => {
+  it('pays a new errand with the card picked, else the default card, else by bank transfer', () => {
     const cards = [card('a'), card('c', { isDefault: true })];
     expect(choosePay(null, null)).toBeNull();
     expect(choosePay(cards, null)).toEqual({ kind: 'card', card: cards[1] });
     expect(choosePay(cards, 'a')).toEqual({ kind: 'card', card: cards[0] });
-    expect(choosePay(cards, 'wallet')).toEqual({ kind: 'wallet' });
     // A card picked and since removed or expired: the default again.
     expect(choosePay(cards, 'gone')).toEqual({ kind: 'card', card: cards[1] });
-    expect(choosePay([card('x', { expired: true })], null)).toEqual({ kind: 'wallet' });
-    expect(choosePay([], null)).toEqual({ kind: 'wallet' });
+    // No card to pay with: a transfer, which needs nothing saved.
+    expect(choosePay([card('x', { expired: true })], null)).toEqual({ kind: 'transfer' });
+    expect(choosePay([], null)).toEqual({ kind: 'transfer' });
+    // Customers have no wallet to pay from.
+    expect(choosePay(cards, 'wallet')).toEqual({ kind: 'card', card: cards[1] });
+    expect(choosePay([], 'wallet')).toEqual({ kind: 'transfer' });
   });
 
   it('pays a new errand from the bank when that is picked, with or without cards', () => {
@@ -79,7 +82,6 @@ describe('paying for errands with a card', () => {
 
   it('sends what the choice pays with', () => {
     expect(paysWith({ kind: 'card', card: card('a') })).toEqual({ payWith: 'card', cardId: 'a' });
-    expect(paysWith({ kind: 'wallet' })).toEqual({ payWith: 'wallet' });
     expect(paysWith({ kind: 'transfer' })).toEqual({ payWith: 'transfer' });
     expect(paysWith({ kind: 'ussd' })).toEqual({ payWith: 'ussd' });
   });

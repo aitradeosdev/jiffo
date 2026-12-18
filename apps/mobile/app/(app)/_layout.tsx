@@ -36,7 +36,6 @@ export default function AppLayout() {
         <Stack.Screen name="spot" options={MAP} />
         <Stack.Screen name="category" options={MODAL} />
         <Stack.Screen name="when" options={MODAL} />
-        <Stack.Screen name="topup" options={MODAL} />
         <Stack.Screen name="withdraw" options={MODAL} />
         <Stack.Screen name="payout-account" options={MODAL} />
       </Stack>

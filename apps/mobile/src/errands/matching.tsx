@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { router } from 'expo-router';
 import { StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { goBack } from '@/nav';
@@ -34,7 +33,6 @@ export function Matching({
   cancelling,
   onRaise,
   raising,
-  shortKobo,
   error,
 }: {
   errand: ErrandView;
@@ -42,8 +40,6 @@ export function Matching({
   cancelling: boolean;
   onRaise?: (amountKobo: number) => void;
   raising: boolean;
-  /** Set when a raise from the wallet was refused for want of money: how much more the wallet needs. */
-  shortKobo: number | null;
   error: string | null;
 }) {
   const c = useColors();
@@ -182,12 +178,6 @@ export function Matching({
           <Text tone="danger" accessibilityLiveRegion="polite">
             {error}
           </Text>
-        ) : null}
-        {shortKobo && shortKobo > 0 ? (
-          <Button
-            label={`Add ${naira(shortKobo)}`}
-            onPress={() => router.push({ pathname: '/topup', params: { amount: String(shortKobo) } })}
-          />
         ) : null}
         {onCancel ? <Button kind="plain" label="Cancel request" onPress={onCancel} loading={cancelling} /> : null}
       </Sheet>

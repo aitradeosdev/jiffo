@@ -1,6 +1,5 @@
 import { View } from 'react-native';
 import { router } from 'expo-router';
-import { naira } from '@/money';
 import { useColors } from '@/theme/theme';
 import { Button, Text } from '@/ui/kit';
 import { ModalSheet } from '@/ui/modal-sheet';
@@ -9,8 +8,8 @@ import { cardLabel, cardNote, type SavedCard } from './cards';
 import { payableCards } from './errand-pay';
 
 /**
- * How to pay, picked from a sheet: the customer's saved cards that still work, paying from the bank and the wallet
- * where they are offered, and a way to add a card (Payment methods, which comes back here).
+ * How to pay, picked from a sheet: the customer's saved cards that still work, paying from the bank where it is
+ * offered, and a way to add a card (Payment methods, which comes back here).
  */
 export function CardPicker({
   visible,
@@ -18,17 +17,14 @@ export function CardPicker({
   cards,
   selected,
   onPick,
-  wallet,
   bank,
 }: {
   visible: boolean;
   onClose: () => void;
   cards: SavedCard[];
-  /** The card id chosen now, or 'wallet', 'transfer' or 'ussd'. */
+  /** The card id chosen now, or 'transfer' or 'ussd'. */
   selected: string | null;
   onPick: (choice: string) => void;
-  /** Offered too, with its balance once known: for a new errand, while customers still have wallets. */
-  wallet?: { balanceKobo: number | null } | null;
   /** Paying from the bank offered too, by transfer or USSD, with what it means here. */
   bank?: { transfer: string; ussd: string } | null;
 }) {
@@ -76,16 +72,6 @@ export function CardPicker({
               right={tick(selected === 'ussd')}
             />
           </>
-        ) : null}
-        {wallet ? (
-          <Row
-            icon="wallet"
-            title="Wallet"
-            subtitle={wallet.balanceKobo === null ? 'Checking your balance…' : `${naira(wallet.balanceKobo)} in it`}
-            selected={selected === 'wallet'}
-            onPress={() => pick('wallet')}
-            right={tick(selected === 'wallet')}
-          />
         ) : null}
         <Row
           icon="plus"

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useFocusEffect, useIsFocused } from 'expo-router';
 import type { ErrandEvent } from '@jiffo/shared';
 import { useSession } from '@/auth/session';
-import { ApiError, errorMessage } from '@/api/client';
+import { errorMessage } from '@/api/client';
 import { useResource } from '@/api/useResource';
 import { paidChange, paymentFor, paymentNeededOf, paymentPendingOf, type PayHow } from '@/payments/bank-pay';
 import { bankStepOf, bankStepText, cardDeclined } from '@/payments/errand-pay';
@@ -20,8 +20,6 @@ export function useErrand(id: string | undefined) {
   const { data: errand, error, reload, setData } = useResource<ErrandView>(id ? `/v1/errands/${id}` : null);
   const [busy, setBusy] = useState<ErrandEvent | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  /** How much a refused fee raise was short by, to offer a top-up. */
-  const [shortKobo, setShortKobo] = useState<number | null>(null);
   /** The errand's card was turned down: another can be picked. Kept until a step goes through. */
   const [declined, setDeclined] = useState(false);
   /** A step refused for money the customer hasn't paid: sent again once they choose how to pay. */
@@ -61,11 +59,10 @@ export function useErrand(id: string | undefined) {
     if (focused) reload();
     else missed.current = true;
   });
-  // Coming back (from a top-up or the chat, say), an old refusal no longer applies.
+  // Coming back (from the chat, say), an old refusal no longer applies.
   useFocusEffect(
     useCallback(() => {
       setActionError(null);
-      setShortKobo(null);
       setNeed(null);
       // Also refresh photo links, which may have expired while another screen was in front.
       if (missed.current || photosShown.current) {
@@ -100,7 +97,6 @@ export function useErrand(id: string | undefined) {
     if (!errand) return false;
     setBusy(event);
     setActionError(null);
-    setShortKobo(null);
     const send = () =>
       api.post<ErrandView>(`/v1/errands/${errand.id}/events`, {
         event,
@@ -143,9 +139,6 @@ export function useErrand(id: string | undefined) {
         return false;
       }
       setActionError(errorMessage(e));
-      if (e instanceof ApiError && e.code === 'insufficient_funds') {
-        setShortKobo(Number(e.details.neededKobo ?? 0) - Number(e.details.balanceKobo ?? 0));
-      }
       if (cardDeclined(e) && !pay) setDeclined(true);
       reload();
       return false;
@@ -194,7 +187,6 @@ export function useErrand(id: string | undefined) {
     act,
     busy,
     actionError,
-    shortKobo,
     declined,
     payWithCard,
     payNeeded,

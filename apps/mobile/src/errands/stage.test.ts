@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { BankPayment } from '../payments/bank-pay';
-import { customerNeeds } from './stage';
+import { customerNeeds, customerStage } from './stage';
 import type { ErrandView } from './types';
 
 const errand = (over: Partial<ErrandView>): ErrandView => ({
@@ -65,6 +65,37 @@ describe('customerNeeds', () => {
       icon: 'phone',
       title: 'Pay ₦5,000 for the new price',
       sub: 'The USSD code is in the chat',
+    });
+  });
+});
+
+describe('customerStage', () => {
+  it('says where the money goes, for each way of paying', () => {
+    expect(customerStage(errand({ payWith: 'card', status: 'cancelled' })).sub).toBe(
+      'Anything charged goes back to your card',
+    );
+    expect(customerStage(errand({ payWith: 'card', status: 'requested' })).sub).toBe(
+      'Nothing is charged until an agent accepts',
+    );
+    for (const payWith of ['transfer', 'ussd'] as const) {
+      expect(customerStage(errand({ payWith, status: 'cancelled' })).sub).toBe(
+        'Anything paid goes back to the account you paid from',
+      );
+      expect(customerStage(errand({ payWith, status: 'expired' })).sub).toBe(
+        'Anything paid goes back to the account you paid from',
+      );
+      expect(customerStage(errand({ payWith, status: 'requested' })).sub).toBe('Paid. Given back if no agent takes it');
+    }
+  });
+
+  it('asks for the payment that sends an errand paid from the bank, and again for a card that failed', () => {
+    expect(customerStage(errand({ payWith: 'transfer', status: 'awaiting_payment' }))).toMatchObject({
+      big: 'Pay to send it',
+      sub: 'Agents see it once your payment is in',
+    });
+    expect(customerStage(errand({ payWith: 'card', status: 'awaiting_payment' }))).toMatchObject({
+      big: 'Payment needed',
+      sub: 'Pay to send it to agents again',
     });
   });
 });

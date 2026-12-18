@@ -1,6 +1,5 @@
 import { useState, type ReactNode } from 'react';
 import { Image, Modal, Pressable, StyleSheet, View } from 'react-native';
-import { router } from 'expo-router';
 import { naira } from '@/money';
 import { useColors } from '@/theme/theme';
 import { fonts } from '@/theme/tokens';
@@ -21,13 +20,11 @@ export function CustomerCards({
   errand,
   pin,
   actions,
-  shortKobo,
   onAsk,
 }: {
   errand: ErrandView;
   pin: string | null;
   actions: ErrandActions;
-  shortKobo: number | null;
   /** "Ask in chat": puts the cursor in the message box. */
   onAsk: () => void;
 }) {
@@ -46,13 +43,6 @@ export function CustomerCards({
         </Text>
       ) : null}
       {actions.declined && actions.payWithCard ? <AnotherCard errand={errand} onPick={actions.payWithCard} /> : null}
-      {/* A new price or the item amount the wallet can't cover: offer the top-up it needs. */}
-      {shortKobo && shortKobo > 0 ? (
-        <Button
-          label={`Add ${naira(shortKobo)} to your wallet`}
-          onPress={() => router.push({ pathname: '/topup', params: { amount: String(shortKobo) } })}
-        />
-      ) : null}
     </View>
   );
 }

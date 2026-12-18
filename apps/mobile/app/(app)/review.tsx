@@ -35,14 +35,13 @@ export default function Review() {
   const { api } = useSession();
   const { config } = useCountryConfig();
   const { draft, update, reset } = useDraft();
-  const wallet = useResource<{ balanceKobo: number }>('/v1/wallet');
   const cards = useResource<{ cards: SavedCard[] }>('/v1/payment-methods');
-  // The card picked (its id), 'wallet', 'transfer' or 'ussd'; until then the default card, else the wallet.
+  // The card picked (its id), 'transfer' or 'ussd'; until then the default card, else a bank transfer.
   const [picked, setPicked] = useState<string | null>(null);
   const [picking, setPicking] = useState<'way' | 'bank' | null>(null);
   // The bank a USSD payment is dialled from.
   const [ussdBank, setUssdBank] = useState<UssdBank | null>(null);
-  // Cards that can't be loaded leave the wallet: the customer can still pay, and pick again once they load.
+  // Cards that can't be loaded leave a bank transfer: the customer can still pay, and pick again once they load.
   const choice = choosePay(cards.data?.cards ?? (cards.error ? [] : null), picked);
   const byCard = choice?.kind === 'card';
   // Paid from the bank before it goes out to agents, and given back if none takes it.
@@ -100,10 +99,6 @@ export default function Review() {
   // The service fee where the pickup is, for whatever fee the customer picks (the country's from an older API).
   const service = ready ? serviceFee(fee, quote.prices ?? config.settings.fees) : 0;
   const held = fee + service;
-  // Unknown until the wallet loads: never tell a funded customer they're short while it does. A card is charged
-  // when an agent accepts, and a bank payment made now, so the wallet doesn't matter then.
-  const balance = wallet.data?.balanceKobo ?? null;
-  const short = balance === null || byCard || byBank ? 0 : Math.max(0, held - balance);
   const diff = quote ? fee - quote.suggestedFeeKobo : 0;
   const canLower = !!quote && fee - FEE_STEP_KOBO >= quote.minFeeKobo;
 
@@ -149,7 +144,6 @@ export default function Review() {
       setError(errorMessage(e));
       // A card removed or run out since the list loaded: the list again, without it.
       if (cardDeclined(e)) cards.reload();
-      else wallet.reload();
     } finally {
       setBusy(false);
     }
@@ -164,23 +158,6 @@ export default function Review() {
     <Button label="Checking your payment methods" loading />
   ) : choice.kind === 'ussd' && !ussdBank ? (
     <Button label="Choose your bank" onPress={() => setPicking('bank')} />
-  ) : byCard || byBank ? (
-    <Button
-      label={`${schedule ? 'Schedule errand' : 'Request agent'} · ${naira(held)}`}
-      onPress={request}
-      loading={busy}
-    />
-  ) : balance === null ? (
-    wallet.error ? (
-      <Button label="Try again" onPress={() => wallet.reload()} />
-    ) : (
-      <Button label="Checking your wallet" loading />
-    )
-  ) : short > 0 ? (
-    <Button
-      label={`Add ${naira(short)} to continue`}
-      onPress={() => router.push({ pathname: '/topup', params: { amount: String(short) } })}
-    />
   ) : (
     <Button
       label={`${schedule ? 'Schedule errand' : 'Request agent'} · ${naira(held)}`}
@@ -282,7 +259,7 @@ export default function Review() {
                       ? 'Charged when an agent accepts'
                       : byBank
                         ? 'Paid now, given back if no agent takes it'
-                        : 'Held when an agent accepts'
+                        : 'Total'
                   }
                   value={naira(held)}
                   bold
@@ -323,16 +300,10 @@ export default function Review() {
                 </>
               ) : (
                 <PayLine
-                  icon="wallet"
-                  title={balance === null ? 'Wallet' : `Wallet · ${naira(balance)}`}
-                  note={
-                    balance === null
-                      ? (wallet.error ?? 'Checking your balance…')
-                      : short > 0
-                        ? `Top up ${naira(short)}, or pay with a card`
-                        : 'Covers this errand'
-                  }
-                  tone={balance === null ? 'ink3' : short > 0 ? 'urgent' : 'brand'}
+                  icon="paycard"
+                  title="Pay with"
+                  note="Checking your cards…"
+                  tone="ink3"
                   onPress={() => setPicking('way')}
                 />
               )}
@@ -368,7 +339,6 @@ export default function Review() {
           transfer: 'Pay now to a one-time account number. Given back if no agent takes it',
           ussd: 'Pay now by dialling a code from your bank. Given back if no agent takes it',
         }}
-        wallet={{ balanceKobo: balance }}
       />
       <UssdBankPicker
         visible={picking === 'bank'}

@@ -173,13 +173,7 @@ export default function Chat() {
             }}
             ListFooterComponent={
               VARIANT === 'customer' && errand ? (
-                <CustomerCards
-                  errand={errand}
-                  pin={pin}
-                  actions={errandState}
-                  shortKobo={errandState.shortKobo}
-                  onAsk={() => input.current?.focus()}
-                />
+                <CustomerCards errand={errand} pin={pin} actions={errandState} onAsk={() => input.current?.focus()} />
               ) : undefined
             }
           />
