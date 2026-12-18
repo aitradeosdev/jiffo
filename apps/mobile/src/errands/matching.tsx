@@ -12,12 +12,17 @@ import { JiffoMap } from '@/ui/map/map';
 import { StopMark } from '@/ui/map/pins';
 import type { MapPin } from '@/ui/map/types';
 import { useCountryConfig } from '@/api/useCountryConfig';
+import { paymentOutcome } from '@/payments/bank-pay';
+import { BankPaymentCard } from '@/payments/bank-payment-card';
 import { cardLabel } from '@/payments/cards';
 import type { ErrandView } from './types';
 import { raisePromptDue, waitingCopy } from './waiting';
 import { upcoming } from './when';
 
 const PIN_KIND = { pickup: 'pick', stop: 'stop', dropoff: 'drop' } as const;
+
+/** The icon for how an errand is paid. */
+const PAY_ICON = { card: 'paycard', transfer: 'bank', ussd: 'phone', wallet: 'wallet' } as const;
 
 /** The prototype's "+ ₦200" raise. */
 const RAISE_STEP_KOBO = 20_000;
@@ -37,13 +42,14 @@ export function Matching({
   cancelling: boolean;
   onRaise?: (amountKobo: number) => void;
   raising: boolean;
-  /** Set when a raise was refused for want of money: how much more the wallet needs. */
+  /** Set when a raise from the wallet was refused for want of money: how much more the wallet needs. */
   shortKobo: number | null;
   error: string | null;
 }) {
   const c = useColors();
   const insets = useSafeAreaInsets();
   const [sheetHeight, setSheetHeight] = useState(0);
+  const [areaHeight, setAreaHeight] = useState(0);
   const pickup = errand.stops.find((s) => s.kind === 'pickup');
   const scheduled = upcoming(errand.scheduledFor);
   const { config } = useCountryConfig();
@@ -75,10 +81,16 @@ export function Matching({
     );
 
   return (
-    <View style={[styles.fill, { backgroundColor: c.bg }]}>
+    <View style={[styles.fill, { backgroundColor: c.bg }]} onLayout={(e) => setAreaHeight(e.nativeEvent.layout.height)}>
       <JiffoMap pins={pins} interactive={false} insets={{ top: insets.top + 70, bottom: sheetHeight }} />
       <Fab icon="back" label="Back to home" onPress={goBack} style={{ top: insets.top + 14, left: 16 }} />
-      <Sheet onHeight={setSheetHeight} handle={false} top={scheduled ? null : <Shimmer />}>
+      {/* Kept below the back button: a tall sheet (a USSD code to dial, say) scrolls instead. */}
+      <Sheet
+        onHeight={setSheetHeight}
+        handle={false}
+        top={scheduled ? null : <Shimmer />}
+        maxHeight={areaHeight ? areaHeight - insets.top - 70 : undefined}
+      >
         <View>
           <Text variant="heading" accessibilityRole="header" accessibilityLiveRegion="polite">
             {title}
@@ -87,6 +99,8 @@ export function Matching({
             {sub}
           </Text>
         </View>
+        {/* A higher fee paid from the bank: it goes up once the money is in. */}
+        {errand.payment ? <BankPaymentCard payment={errand.payment} outcome={paymentOutcome(errand.payment)} /> : null}
         {errand.nearbyAgents && !scheduled ? (
           <View style={styles.nearby}>
             <IconCircle icon="users" size={36} />
@@ -122,12 +136,14 @@ export function Matching({
           ))}
           <Row icon="doc" title="Your request" subtitle={errand.description} subtitleLines={3} />
           <Row
-            icon={errand.payWith === 'card' ? 'paycard' : 'wallet'}
+            icon={PAY_ICON[errand.payWith ?? 'wallet']}
             title={`${naira(errand.feeKobo)} offer`}
             subtitle={
               errand.payWith === 'card'
                 ? `Charged to your ${errand.card ? cardLabel(errand.card) : 'card'} when an agent accepts`
-                : 'Nothing is held until an agent accepts'
+                : errand.payWith === 'transfer' || errand.payWith === 'ussd'
+                  ? 'Paid. Given back if no agent takes it'
+                  : 'Nothing is held until an agent accepts'
             }
             subtitleLines={2}
             right={

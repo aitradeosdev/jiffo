@@ -3,7 +3,6 @@ import { StyleSheet, View } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
 import { wholeNumber } from '@/links';
 import { goBack } from '@/nav';
-import * as Clipboard from 'expo-clipboard';
 import * as Crypto from 'expo-crypto';
 import { useSession } from '@/auth/session';
 import { errorMessage } from '@/api/client';
@@ -12,10 +11,11 @@ import { useRealtimeEvent } from '@/realtime/realtime';
 import { naira, parseNaira } from '@/money';
 import { timeLabel } from '@/errands/when';
 import { useColors } from '@/theme/theme';
-import { fonts, space } from '@/theme/tokens';
+import { space } from '@/theme/tokens';
 import { Button, Field, Screen, Text } from '@/ui/kit';
 import { Chip, Icon } from '@/ui/parts';
 import { useNoScreenCapture } from '@/ui/no-screen-capture';
+import { AccountCard, Steps } from '@/payments/bank-payment-card';
 
 interface Deposit {
   id: string;
@@ -171,81 +171,8 @@ export default function TopUp() {
   );
 }
 
-/** An account number to transfer to, large, with a copy button. */
-function AccountCard({
-  number,
-  bank,
-  name,
-  copied,
-  onCopied,
-}: {
-  number: string;
-  bank: string;
-  name: string;
-  copied: boolean;
-  onCopied: () => void;
-}) {
-  const c = useColors();
-  const copy = async () => {
-    await Clipboard.setStringAsync(number);
-    onCopied();
-  };
-  return (
-    <View style={[styles.acctbig, { backgroundColor: c.surface2 }]}>
-      <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-        <Text style={[styles.acctSmall, { color: c.ink3 }]}>{bank} · account number</Text>
-        <Text style={styles.acctNumber} accessibilityLabel={`Account number ${number.split('').join(' ')}`}>
-          {number.replace(/(\d{3})(\d{3})(\d+)/, '$1 $2 $3')}
-        </Text>
-        <Text style={[styles.acctSmall, { color: c.ink3 }]}>{name}</Text>
-      </View>
-      <Button
-        kind="secondary"
-        small
-        label={copied ? 'Copied' : 'Copy'}
-        icon={<Icon name={copied ? 'check' : 'copy'} size={16} />}
-        onPress={copy}
-        style={{ backgroundColor: c.surface }}
-      />
-    </View>
-  );
-}
-
-/** Numbered steps. `live` is read out when it changes; `alert` is shown as a warning. */
-function Steps({ lines, live, alert }: { lines: string[]; live?: number; alert?: number }) {
-  const c = useColors();
-  return (
-    <View style={styles.steps}>
-      {lines.map((line, i) => (
-        <View key={i} style={styles.step}>
-          <Text style={[styles.stepNum, { color: c.ink2 }]}>{i + 1}.</Text>
-          <Text
-            style={[styles.stepText, { color: i === alert ? c.danger : c.ink2 }]}
-            accessibilityLiveRegion={i === live ? 'polite' : undefined}
-          >
-            {line}
-          </Text>
-        </View>
-      ))}
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
   h2: { fontSize: 22, lineHeight: 26 },
   hero: { alignItems: 'center', gap: 10, paddingTop: 40 },
   tick: { width: 72, height: 72, borderRadius: 36, alignItems: 'center', justifyContent: 'center' },
-  acctbig: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16, borderRadius: 14 },
-  acctSmall: { fontFamily: fonts.semibold, fontSize: 13 },
-  acctNumber: {
-    fontFamily: fonts.extrabold,
-    fontSize: 30,
-    lineHeight: 34,
-    letterSpacing: 0.9,
-    fontVariant: ['tabular-nums'],
-  },
-  steps: { gap: 8, paddingLeft: 4 },
-  step: { flexDirection: 'row', gap: 8 },
-  stepNum: { fontSize: 14.5, lineHeight: 21, width: 16 },
-  stepText: { flex: 1, fontSize: 14.5, lineHeight: 21 },
 });

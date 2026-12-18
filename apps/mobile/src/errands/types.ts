@@ -1,7 +1,8 @@
 import type { Alongside } from './alongside';
 import type { Release } from './release';
+import type { BankPayment } from '../payments/bank-pay';
 import type { SavedCard } from '../payments/cards';
-import type { ErrandEvent, ErrandState } from '@jiffo/shared';
+import type { ErrandEvent, ErrandState, PayWith } from '@jiffo/shared';
 
 export interface StopView {
   seq: number;
@@ -50,10 +51,18 @@ export interface ErrandView {
   noMatch?: boolean;
   /** Customer only: a tip was already given on this errand. */
   tipped?: boolean;
-  /** How the customer pays for it: the wallet, or a saved card charged as the errand needs money. */
-  payWith?: 'wallet' | 'card';
+  /**
+   * How the customer pays for it: the wallet; a saved card charged as the errand needs money; or from the bank, by a
+   * transfer or USSD, paid when it is sent and given back if no agent takes it.
+   */
+  payWith?: PayWith;
   /** Customer only: the card a card errand is charged to (null once it has been removed). */
   card?: SavedCard | null;
+  /**
+   * Customer only, single errand view: a payment from the bank the errand waits for (the errand itself, a change
+   * or a tip), with how to pay it. Gone once the money is in or it is no longer wanted.
+   */
+  payment?: BankPayment | null;
   /** Single errand view: what is held in escrow now. */
   held?: { feeKobo: number; itemsKobo: number };
   /** Single errand view: the service fee a pending new price would bring, under the errand's own settings. */

@@ -135,6 +135,19 @@ describe('errands paid by bank transfer or USSD', () => {
     return ready;
   }
 
+  it('lets the development auto-pay pay a transfer or USSD code with no screen open, as for top-ups', async () => {
+    const byTransfer = await sent();
+    const transfer = (await pay(byTransfer.customer, byTransfer.errand.id, { method: 'transfer' }).expect(200)).body;
+    const byUssd = await sent({ payWith: 'ussd' });
+    const ussd = (await pay(byUssd.customer, byUssd.errand.id, { bank: '737' }).expect(200)).body;
+    // What auto-pay does once its delay passes.
+    t.payments.payByItself(transfer.payment.reference);
+    t.payments.payByItself(ussd.payment.reference);
+    await expect.poll(async () => (await errandRow(byTransfer.errand.id)).status).toBe('requested');
+    await expect.poll(async () => (await errandRow(byUssd.errand.id)).status).toBe('requested');
+    expect(await paidFor(byUssd.errand.id)).toBe(ussd.payment.amountKobo);
+  });
+
   it('goes out to agents only once the transfer is in, and pays the agent from it', async () => {
     const { customer, errand } = await sent();
     expect(errand.status).toBe('awaiting_payment');

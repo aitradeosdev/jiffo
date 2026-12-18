@@ -45,15 +45,20 @@ export function waitText(minutes: number) {
 export const payableCards = (cards: SavedCard[]) =>
   cards.filter((c) => !c.expired).sort((a, b) => Number(b.isDefault) - Number(a.isDefault));
 
-export type PayChoice = { kind: 'card'; card: SavedCard } | { kind: 'wallet' };
+export type PayChoice =
+  | { kind: 'card'; card: SavedCard }
+  | { kind: 'wallet' }
+  /** From the bank, paid before the errand goes out, and given back if no agent takes it. */
+  | { kind: 'transfer' }
+  | { kind: 'ussd' };
 
 /**
- * How a new errand is paid: the card or wallet the customer picked, else their default card, else the wallet.
- * A picked card that has since gone (removed, or expired) falls back the same way. Null while the cards load.
+ * How a new errand is paid: the card, wallet or bank way the customer picked, else their default card, else the
+ * wallet. A picked card that has since gone (removed, or expired) falls back the same way. Null while the cards load.
  */
 export function choosePay(cards: SavedCard[] | null, picked: string | null): PayChoice | null {
   if (!cards) return null;
-  if (picked === 'wallet') return { kind: 'wallet' };
+  if (picked === 'wallet' || picked === 'transfer' || picked === 'ussd') return { kind: picked };
   const usable = payableCards(cards);
   const card = usable.find((c) => c.id === picked) ?? usable[0];
   return card ? { kind: 'card', card } : { kind: 'wallet' };
@@ -61,4 +66,4 @@ export function choosePay(cards: SavedCard[] | null, picked: string | null): Pay
 
 /** What a new errand is sent with, for the choice. */
 export const paysWith = (choice: PayChoice) =>
-  choice.kind === 'card' ? { payWith: 'card' as const, cardId: choice.card.id } : { payWith: 'wallet' as const };
+  choice.kind === 'card' ? { payWith: 'card' as const, cardId: choice.card.id } : { payWith: choice.kind };

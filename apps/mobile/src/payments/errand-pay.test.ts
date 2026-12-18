@@ -61,6 +61,15 @@ describe('paying for errands with a card', () => {
     expect(choosePay([], null)).toEqual({ kind: 'wallet' });
   });
 
+  it('pays a new errand from the bank when that is picked, with or without cards', () => {
+    const cards = [card('c', { isDefault: true })];
+    expect(choosePay(cards, 'transfer')).toEqual({ kind: 'transfer' });
+    expect(choosePay(cards, 'ussd')).toEqual({ kind: 'ussd' });
+    expect(choosePay([], 'transfer')).toEqual({ kind: 'transfer' });
+    // Still waiting for the cards: nothing is chosen yet, as for a card.
+    expect(choosePay(null, 'ussd')).toBeNull();
+  });
+
   it('says how long an unpaid errand waits in words', () => {
     expect(waitText(60)).toBe('an hour');
     expect(waitText(120)).toBe('2 hours');
@@ -71,5 +80,7 @@ describe('paying for errands with a card', () => {
   it('sends what the choice pays with', () => {
     expect(paysWith({ kind: 'card', card: card('a') })).toEqual({ payWith: 'card', cardId: 'a' });
     expect(paysWith({ kind: 'wallet' })).toEqual({ payWith: 'wallet' });
+    expect(paysWith({ kind: 'transfer' })).toEqual({ payWith: 'transfer' });
+    expect(paysWith({ kind: 'ussd' })).toEqual({ payWith: 'ussd' });
   });
 });

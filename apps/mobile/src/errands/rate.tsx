@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { router } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -7,7 +7,10 @@ import { ApiError, errorMessage } from '@/api/client';
 import { naira } from '@/money';
 import { cardLabel } from '@/payments/cards';
 import { AnotherCard } from '@/payments/another-card';
+import { paymentNeededOf, paymentOutcome, paymentPendingOf, type BankPayment, type PayHow } from '@/payments/bank-pay';
+import { BankPaymentCard } from '@/payments/bank-payment-card';
 import { bankStepOf, bankStepText, cardDeclined } from '@/payments/errand-pay';
+import { PayNeededSheet, type PayNeed } from '@/payments/pay-needed';
 import { useBankStep } from '@/payments/use-bank-step';
 import { useColors } from '@/theme/theme';
 import { fonts } from '@/theme/tokens';
@@ -21,8 +24,18 @@ import type { ErrandView } from './types';
 
 const TIPS = [0, 20_000, 50_000, 100_000];
 
-/** After hand-off: the receipt, a star rating and an optional tip, all going to the agent. */
-export function CustomerRate({ errand, onDone }: { errand: ErrandView; onDone: () => void }) {
+/**
+ * After hand-off: the receipt, a star rating and an optional tip, all going to the agent. A tip on an errand paid
+ * from the bank is paid by card, or by transfer or USSD: then it shows how to pay until the money is in.
+ */
+export function CustomerRate({
+  errand,
+  reload,
+}: {
+  errand: ErrandView;
+  /** Asks for the errand again, as it changes here. */
+  reload: () => void;
+}) {
   const c = useColors();
   const { api } = useSession();
   const [stars, setStars] = useState(0);
@@ -37,6 +50,16 @@ export function CustomerRate({ errand, onDone }: { errand: ErrandView; onDone: (
   // turned down.
   const [current, setCurrent] = useState(errand);
   const [declined, setDeclined] = useState(false);
+  /** The tip needs paying, with no card to charge it to: the customer chooses how. */
+  const [need, setNeed] = useState<PayNeed | null>(null);
+  /** The tip asked of the customer's bank here, until the errand shows it. */
+  const [asked, setAsked] = useState<BankPayment | null>(null);
+  // Its money came in: the agent has the tip.
+  useEffect(() => {
+    if (errand.tipped) setTipped(true);
+  }, [errand.tipped]);
+  // How to pay a tip from the bank, until it is paid: asked here, or before (the errand keeps it).
+  const waiting = tipped ? null : (asked ?? (errand.payment?.purpose === 'tip' ? errand.payment : null));
   const pickCard = async (cardId: string) => {
     try {
       setCurrent(await api.put<ErrandView>(`/v1/errands/${errand.id}/card`, { cardId }));
@@ -53,48 +76,86 @@ export function CustomerRate({ errand, onDone }: { errand: ErrandView; onDone: (
   const how = errand.completedBy ? COMPLETED_BY_TEXT[errand.completedBy] : 'completed';
   // Item money counts only if it was locked; an unlocked amount was never paid.
   const items = errand.itemsLocked ? (errand.itemAmountKobo ?? 0) : 0;
-  const tipNow = tipped ? 0 : tip;
+  const tipNow = tipped || waiting ? 0 : tip;
   const total = errand.feeKobo + errand.serviceFeeKobo + items + tipNow;
 
   const finish = () => {
-    onDone();
+    reload();
     router.replace('/home');
   };
 
-  const submit = async () => {
+  /**
+   * Pays a tip: 'paid' once it has gone to the agent; 'choose' while the customer is asked how to pay it; 'waiting'
+   * once it is asked of their bank, shown here until the money is in; 'failed' with the reason shown. `pay`: how,
+   * when there's no card to charge it to.
+   */
+  const payTip = async (amountKobo: number, pay?: PayHow): Promise<'paid' | 'choose' | 'waiting' | 'failed'> => {
+    try {
+      await api.post(`/v1/errands/${errand.id}/tip`, { amountKobo, ...(pay ? { pay } : {}) });
+    } catch (e) {
+      const shortKobo = paymentNeededOf(e);
+      if (shortKobo !== null) {
+        setNeed({ shortKobo, what: 'your tip' });
+        return 'choose';
+      }
+      const payment = paymentPendingOf(e);
+      if (payment) {
+        setNeed(null);
+        setAsked(payment);
+        reload();
+        return 'waiting';
+      }
+      // A tip by card the bank asked the customer to confirm: once paid, it has gone to the agent.
+      const step = bankStepOf(e);
+      if (step) {
+        const result = await bankStep(errand.id, step);
+        if (result !== 'paid') {
+          setError(bankStepText(result));
+          // A card picked just for the tip isn't the errand's own: picking again is enough.
+          setDeclined(result === 'failed' && !pay);
+          return 'failed';
+        }
+      } else if (!(e instanceof ApiError && e.code === 'already_tipped')) throw e;
+    }
+    setNeed(null);
+    setTipped(true);
+    setDeclined(false);
+    return 'paid';
+  };
+
+  const rate = async () => {
+    if (!stars || rated) return;
+    try {
+      await api.post(`/v1/errands/${errand.id}/rating`, { stars, comment: comment.trim() || undefined });
+    } catch (e) {
+      if (!(e instanceof ApiError && e.code === 'already_rated')) throw e;
+    }
+    setRated(true);
+  };
+
+  /** Sends the tip and rating, then goes home; stays while the tip waits on the customer. */
+  const submit = async (pay?: PayHow) => {
     setBusy(true);
     setError(null);
     try {
-      if (tipNow) {
-        try {
-          await api.post(`/v1/errands/${errand.id}/tip`, { amountKobo: tipNow });
-        } catch (e) {
-          // A tip by card the bank asked the customer to confirm: once paid, it has gone to the agent.
-          const step = bankStepOf(e);
-          if (step) {
-            const result = await bankStep(errand.id, step);
-            if (result !== 'paid') {
-              setError(bankStepText(result));
-              setDeclined(result === 'failed');
-              return;
-            }
-          } else if (!(e instanceof ApiError && e.code === 'already_tipped')) throw e;
+      // Paying a tip shown from the bank another way, chosen from the sheet.
+      const amountKobo = waiting && pay ? waiting.amountKobo : tipNow;
+      if (amountKobo) {
+        const paid = await payTip(amountKobo, pay);
+        if (paid === 'failed' || paid === 'choose') return;
+        if (paid === 'waiting') {
+          // The rating goes in meanwhile; the customer stays to see how to pay.
+          await rate();
+          return;
         }
-        setTipped(true);
-        setDeclined(false);
+        // Paid another way than the bank payment shown: stays to show it went through.
+        if (waiting) return;
       }
-      if (stars && !rated) {
-        try {
-          await api.post(`/v1/errands/${errand.id}/rating`, { stars, comment: comment.trim() || undefined });
-        } catch (e) {
-          if (!(e instanceof ApiError && e.code === 'already_rated')) throw e;
-        }
-        setRated(true);
-      }
+      await rate();
       finish();
     } catch (e) {
       setError(errorMessage(e));
-      if (cardDeclined(e)) setDeclined(true);
+      if (cardDeclined(e) && !pay) setDeclined(true);
     } finally {
       setBusy(false);
     }
@@ -170,11 +231,25 @@ export function CustomerRate({ errand, onDone }: { errand: ErrandView; onDone: (
             <Text variant="note" tone="ink3">
               All of it goes to {name}. Thank you.
             </Text>
+          ) : waiting ? (
+            <>
+              <BankPaymentCard payment={waiting} outcome={paymentOutcome(waiting)} />
+              <Button
+                kind="secondary"
+                label="Pay another way"
+                disabled={busy}
+                onPress={() => setNeed({ shortKobo: waiting.amountKobo, what: 'your tip' })}
+              />
+            </>
           ) : (
             <>
               <Text variant="note" tone="ink3" style={{ marginTop: -6 }}>
                 It goes to {name} in full
-                {current.payWith === 'card' && current.card ? `, charged to your ${cardLabel(current.card)}.` : '.'}
+                {current.payWith === 'card' && current.card
+                  ? `, charged to your ${cardLabel(current.card)}.`
+                  : current.payWith === 'transfer' || current.payWith === 'ussd'
+                    ? '. Pay it by card, bank transfer or USSD.'
+                    : '.'}
               </Text>
               <View style={styles.tips}>
                 {TIPS.map((t) => (
@@ -224,8 +299,15 @@ export function CustomerRate({ errand, onDone }: { errand: ErrandView; onDone: (
         {declined && !tipped ? <AnotherCard errand={current} onPick={pickCard} /> : null}
       </ScrollView>
       <PageFooter>
-        <Button label={(stars && !rated) || tipNow ? 'Submit' : 'Done'} onPress={submit} loading={busy} />
+        <Button label={(stars && !rated) || tipNow ? 'Submit' : 'Done'} onPress={() => submit()} loading={busy} />
       </PageFooter>
+      <PayNeededSheet
+        need={need}
+        onPay={(how) => void submit(how)}
+        onClose={() => setNeed(null)}
+        busy={busy}
+        error={need ? error : null}
+      />
     </SafeAreaView>
   );
 }

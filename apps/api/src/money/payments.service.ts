@@ -3,7 +3,8 @@ import { and, asc, count, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import { DB, type Db, type Tx } from '../db/database.module';
 import { TERMINAL_STATES, type ErrandState } from '@jiffo/shared';
 import { errands, paymentCards, payments, refunds } from '../db/schema';
-import { PaymentsProviderError, type CardDetails, type PaymentStatus } from '../adapters/payments';
+import { FakePaymentsAdapter, PaymentsProviderError, type CardDetails, type PaymentStatus } from '../adapters/payments';
+import { ENV_ADAPTERS, type Adapters } from '../providers/env-adapters';
 import { CountriesService } from '../countries/countries.service';
 import { ProvidersService } from '../providers/providers.service';
 import { errandPaid, refundErrandPaid, tipAgent } from './errand-money';
@@ -24,6 +25,9 @@ const CARD_CLOSE_AFTER_MS = 10 * 60_000;
 const BATCH = 50;
 
 type PaymentRow = typeof payments.$inferSelect;
+
+/** The start of the reference of every payment toward an errand: a card charge, a transfer or a USSD code. */
+export const ERRAND_PAYMENT_PREFIX = 'je-';
 
 /** A payment toward an errand, just recorded: the errand's state then, and whether it tipped the agent. */
 export interface ErrandPaymentRecorded {
@@ -51,7 +55,19 @@ export class PaymentsService {
     private readonly providers: ProvidersService,
     private readonly countries: CountriesService,
     private readonly refunds: RefundsService,
-  ) {}
+    @Inject(ENV_ADAPTERS) env: Adapters,
+  ) {
+    // The fake bank of development pays errands' transfers and USSD codes by itself; it then tells this service, as
+    // a webhook would. Top-ups are the wallet's own (DepositsService).
+    if (env.payments instanceof FakePaymentsAdapter) {
+      env.payments.whenAutoPaid((reference) => {
+        if (!reference.startsWith(ERRAND_PAYMENT_PREFIX)) return;
+        this.sync(reference).catch((error: Error) =>
+          this.logger.warn(`Auto-pay of ${reference} failed: ${error.message}`),
+        );
+      });
+    }
+  }
 
   /**
    * Told when a payment toward an errand is recorded (ErrandsService): an errand waiting for it goes out to agents,
