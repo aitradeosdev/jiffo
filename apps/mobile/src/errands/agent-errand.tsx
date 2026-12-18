@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { ActivityIndicator, StyleSheet, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { router } from 'expo-router';
 import { useColors } from '../theme/theme';
 import { Button, Text } from '../ui/kit';
@@ -8,6 +8,7 @@ import { AgentDone } from '../agent/done';
 import { AgentRequest } from '../agent/request';
 import { AgentTrip } from '../agent/trip';
 import { useRealtimeEvent } from '../realtime/realtime';
+import { ErrandLoading } from './loading';
 import { useErrand } from './use-errand';
 
 /** Why an errand open to everyone (docs/matching.md, M8) left it, as the server says. */
@@ -38,13 +39,7 @@ export function AgentErrand({ id }: { id: string }) {
     if (g.errandId === id) setGone(g.why ?? (g.taken ? 'taken' : 'ended'));
   });
 
-  if (!errand) {
-    return (
-      <View style={[styles.center, { backgroundColor: c.bg }]}>
-        {error ? <Text tone="danger">{error}</Text> : <ActivityIndicator />}
-      </View>
-    );
-  }
+  if (!errand) return <ErrandLoading error={error} retry={reload} backLabel="Back to the board" />;
   const movedOn = wasMine.current && errand.role === 'prospect';
   if (gone && errand.role === 'prospect') {
     return (
