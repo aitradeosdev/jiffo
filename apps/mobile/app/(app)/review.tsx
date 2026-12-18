@@ -13,6 +13,9 @@ import { draftStops, useDraft } from '@/errands/draft';
 import type { ErrandView, Quote } from '@/errands/types';
 import { liveSchedule, staleSchedule, whenLabel } from '@/errands/when';
 import { naira } from '@/money';
+import { CardPicker } from '@/payments/card-picker';
+import { cardLabel, type SavedCard } from '@/payments/cards';
+import { cardDeclined, choosePay, paysWith } from '@/payments/errand-pay';
 import { useColors } from '@/theme/theme';
 import { fonts } from '@/theme/tokens';
 import { Button, Text } from '@/ui/kit';
@@ -31,6 +34,13 @@ export default function Review() {
   const { config } = useCountryConfig();
   const { draft, update, reset } = useDraft();
   const wallet = useResource<{ balanceKobo: number }>('/v1/wallet');
+  const cards = useResource<{ cards: SavedCard[] }>('/v1/payment-methods');
+  // The card picked (its id), or 'wallet'; until then the default card, else the wallet.
+  const [picked, setPicked] = useState<string | null>(null);
+  const [picking, setPicking] = useState(false);
+  // Cards that can't be loaded leave the wallet: the customer can still pay, and pick again once they load.
+  const choice = choosePay(cards.data?.cards ?? (cards.error ? [] : null), picked);
+  const byCard = choice?.kind === 'card';
   const [quote, setQuote] = useState<Quote | null>(null);
   const [error, setError] = useState<string | null>(null);
   // The quote's answer when a stop is outside the areas where Jiffo works: those stops by position (empty when it
@@ -84,15 +94,17 @@ export default function Review() {
   // The service fee where the pickup is, for whatever fee the customer picks (the country's from an older API).
   const service = ready ? serviceFee(fee, quote.prices ?? config.settings.fees) : 0;
   const held = fee + service;
-  // Unknown until the wallet loads: never tell a funded customer they're short while it does.
+  // Unknown until the wallet loads: never tell a funded customer they're short while it does. A card is charged
+  // when an agent accepts, so the wallet doesn't matter then.
   const balance = wallet.data?.balanceKobo ?? null;
-  const short = balance === null ? 0 : Math.max(0, held - balance);
+  const short = balance === null || byCard ? 0 : Math.max(0, held - balance);
   const diff = quote ? fee - quote.suggestedFeeKobo : 0;
   const canLower = !!quote && fee - FEE_STEP_KOBO >= quote.minFeeKobo;
 
   const request = async () => {
     // Checked again on tap: the time may have come too close since the screen last drew.
     if (staleSchedule(draft.scheduledFor)) return tick((n) => n + 1);
+    if (!choice) return;
     setBusy(true);
     setError(null);
     try {
@@ -102,6 +114,7 @@ export default function Review() {
         buy,
         urgent: draft.urgent,
         feeKobo: fee,
+        ...paysWith(choice),
         ...(draft.scheduledFor ? { scheduledFor: draft.scheduledFor } : {}),
         // A stop's name is at most 60 characters on the server: a long one from the maps provider is cut to fit.
         stops: stops.map((s) => ({
@@ -117,7 +130,9 @@ export default function Review() {
       router.replace(`/errand/${errand.id}`);
     } catch (e) {
       setError(errorMessage(e));
-      wallet.reload();
+      // A card removed or run out since the list loaded: the list again, without it.
+      if (cardDeclined(e)) cards.reload();
+      else wallet.reload();
     } finally {
       setBusy(false);
     }
@@ -128,6 +143,14 @@ export default function Review() {
       <Button label="Pick a new time" onPress={() => router.push('/when')} />
       <Button kind="plain" label="Send it now instead" onPress={() => update({ scheduledFor: null })} />
     </View>
+  ) : !choice ? (
+    <Button label="Checking your payment methods" loading />
+  ) : byCard ? (
+    <Button
+      label={`${schedule ? 'Schedule errand' : 'Request agent'} · ${naira(held)}`}
+      onPress={request}
+      loading={busy}
+    />
   ) : balance === null ? (
     wallet.error ? (
       <Button label="Try again" onPress={() => wallet.reload()} />
@@ -234,37 +257,70 @@ export default function Review() {
             <View style={styles.lines}>
               <Line label="Service fee" value={naira(service)} />
               <View style={[styles.tot, { borderTopColor: c.line }]}>
-                <Line label="Held when an agent accepts" value={naira(held)} bold />
+                <Line
+                  label={byCard ? 'Charged when an agent accepts' : 'Held when an agent accepts'}
+                  value={naira(held)}
+                  bold
+                />
               </View>
             </View>
 
             <List>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={balance === null ? 'Wallet' : `Wallet, ${naira(balance)}`}
-                onPress={() => router.push('/topup')}
-                style={styles.payline}
-              >
-                <IconCircle icon="wallet" />
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.paylineTitle}>{balance === null ? 'Wallet' : `Wallet · ${naira(balance)}`}</Text>
-                  <Text
-                    variant="note"
-                    style={{
-                      fontFamily: fonts.medium,
-                      color: balance === null ? c.ink3 : short > 0 ? c.urgent : c.brandInk,
-                    }}
-                  >
-                    {balance === null
-                      ? (wallet.error ?? 'Checking your balance…')
-                      : short > 0
-                        ? `Top up ${naira(short)} to continue`
-                        : 'Covers this errand'}
+              {choice?.kind === 'card' ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Pay with ${cardLabel(choice.card)}. Change`}
+                  onPress={() => setPicking(true)}
+                  style={styles.payline}
+                >
+                  <IconCircle icon="paycard" />
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.paylineTitle}>{cardLabel(choice.card)}</Text>
+                    <Text variant="note" style={{ fontFamily: fonts.medium, color: c.ink3 }}>
+                      Nothing is charged until an agent accepts
+                    </Text>
+                  </View>
+                  <Text variant="note" style={{ fontFamily: fonts.semibold, color: c.brandInk }}>
+                    Change
                   </Text>
-                </View>
-                <Icon name="chev" size={18} />
-              </Pressable>
+                </Pressable>
+              ) : (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`${balance === null ? 'Wallet' : `Wallet, ${naira(balance)}`}. Change`}
+                  onPress={() => setPicking(true)}
+                  style={styles.payline}
+                >
+                  <IconCircle icon="wallet" />
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.paylineTitle}>
+                      {balance === null ? 'Wallet' : `Wallet · ${naira(balance)}`}
+                    </Text>
+                    <Text
+                      variant="note"
+                      style={{
+                        fontFamily: fonts.medium,
+                        color: balance === null ? c.ink3 : short > 0 ? c.urgent : c.brandInk,
+                      }}
+                    >
+                      {balance === null
+                        ? (wallet.error ?? 'Checking your balance…')
+                        : short > 0
+                          ? `Top up ${naira(short)}, or pay with a card`
+                          : 'Covers this errand'}
+                    </Text>
+                  </View>
+                  <Text variant="note" style={{ fontFamily: fonts.semibold, color: c.brandInk }}>
+                    Change
+                  </Text>
+                </Pressable>
+              )}
             </List>
+            {cards.error && !cards.data ? (
+              <Text variant="note" tone="ink3">
+                Your cards couldn&apos;t be loaded. {cards.error}
+              </Text>
+            ) : null}
 
             {stale ? (
               <Text tone="urgent" accessibilityLiveRegion="polite">
@@ -280,6 +336,17 @@ export default function Review() {
           </>
         )}
       </Sheet>
+      <CardPicker
+        visible={picking}
+        onClose={() => setPicking(false)}
+        cards={cards.data?.cards ?? []}
+        selected={choice ? (choice.kind === 'card' ? choice.card.id : 'wallet') : null}
+        onPick={(next) => {
+          setPicked(next);
+          setError(null);
+        }}
+        wallet={{ balanceKobo: balance }}
+      />
     </View>
   );
 }

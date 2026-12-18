@@ -4,6 +4,8 @@ import type { ErrandEvent } from '@jiffo/shared';
 import { useSession } from '@/auth/session';
 import { ApiError, errorMessage } from '@/api/client';
 import { useResource } from '@/api/useResource';
+import { bankStepOf, bankStepText, cardDeclined } from '@/payments/errand-pay';
+import { useBankStep } from '@/payments/use-bank-step';
 import { useErrandSubscription, useRealtimeEvent } from '@/realtime/realtime';
 import type { ErrandView } from './types';
 
@@ -18,6 +20,9 @@ export function useErrand(id: string | undefined) {
   const [actionError, setActionError] = useState<string | null>(null);
   /** How much a refused fee raise was short by, to offer a top-up. */
   const [shortKobo, setShortKobo] = useState<number | null>(null);
+  /** The errand's card was turned down: another can be picked. Kept until a step goes through. */
+  const [declined, setDeclined] = useState(false);
+  const bankStep = useBankStep();
   useErrandSubscription(id);
   // The tracker stays mounted under the chat. Only the screen in front fetches; one behind notes that it
   // missed an update and catches up when it comes back to the front.
@@ -71,14 +76,33 @@ export function useErrand(id: string | undefined) {
     setBusy(event);
     setActionError(null);
     setShortKobo(null);
+    const send = () =>
+      api.post<ErrandView>(`/v1/errands/${errand.id}/events`, { event, version: errand.version, data });
     try {
-      setData(await api.post<ErrandView>(`/v1/errands/${errand.id}/events`, { event, version: errand.version, data }));
+      try {
+        setData(await send());
+      } catch (e) {
+        // The card's bank wants the customer to confirm the charge: once it is paid, the same step goes through
+        // again without charging twice.
+        const step = bankStepOf(e);
+        if (!step) throw e;
+        const result = await bankStep(errand.id, step);
+        if (result !== 'paid') {
+          setActionError(bankStepText(result));
+          if (result === 'failed') setDeclined(true);
+          reload();
+          return false;
+        }
+        setData(await send());
+      }
+      setDeclined(false);
       return true;
     } catch (e) {
       setActionError(errorMessage(e));
       if (e instanceof ApiError && e.code === 'insufficient_funds') {
         setShortKobo(Number(e.details.neededKobo ?? 0) - Number(e.details.balanceKobo ?? 0));
       }
+      if (cardDeclined(e)) setDeclined(true);
       reload();
       return false;
     } finally {
@@ -86,7 +110,20 @@ export function useErrand(id: string | undefined) {
     }
   };
 
-  return { errand, error, reload, can, act, busy, actionError, shortKobo };
+  /** Pays for the errand with another of the customer's cards from now on; true when it changed. */
+  const payWithCard = async (cardId: string) => {
+    if (!errand) return false;
+    try {
+      setData(await api.put<ErrandView>(`/v1/errands/${errand.id}/card`, { cardId }));
+      setActionError(null);
+      return true;
+    } catch (e) {
+      setActionError(errorMessage(e));
+      return false;
+    }
+  };
+
+  return { errand, error, reload, setData, can, act, busy, actionError, shortKobo, declined, payWithCard };
 }
 
 /** The customer's hand-off PIN, which exists only once the agent marks the errand delivered. */

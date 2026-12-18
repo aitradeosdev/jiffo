@@ -299,6 +299,77 @@ describe('Paystack payments', () => {
     expect(calls[0]!.init.method).toBe('GET');
   });
 
+  it('charges a saved card by its authorization code, and says when the bank wants the customer', async () => {
+    let data: Record<string, unknown> = { status: 'success', reference: 'je-1', gateway_response: 'Approved' };
+    const { impl, calls } = fakeFetch(() => ok(data));
+    const paystack = new PaystackPaymentsAdapter('sk_test_1', 'https://api.example.test', impl);
+    const charge = { reference: 'je-1', amountKobo: 275_000, token: 'AUTH_abc123', email: 'u@customers.jiffoapp.com' };
+    expect(await paystack.chargeCard(charge)).toEqual({ status: 'success', actionUrl: null, reason: null });
+    expect(calls[0]!.url).toBe('https://api.example.test/transaction/charge_authorization');
+    expect(calls[0]!.init.method).toBe('POST');
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({
+      email: 'u@customers.jiffoapp.com',
+      amount: 275_000,
+      authorization_code: 'AUTH_abc123',
+      reference: 'je-1',
+    });
+    data = { status: 'failed', reference: 'je-1', gateway_response: 'Insufficient Funds' };
+    expect(await paystack.chargeCard(charge)).toEqual({
+      status: 'failed',
+      actionUrl: null,
+      reason: 'Insufficient Funds',
+    });
+    // The bank wants the customer to confirm it: paused until they do, on Paystack's page.
+    data = { paused: true, authorization_url: 'https://checkout.paystack.com/resume/abc', status: 'success' };
+    expect(await paystack.chargeCard(charge)).toEqual({
+      status: 'pending',
+      actionUrl: 'https://checkout.paystack.com/resume/abc',
+      reason: null,
+    });
+    data = { status: 'ongoing', reference: 'je-1' };
+    expect(await paystack.chargeCard(charge)).toEqual({ status: 'pending', actionUrl: null, reason: null });
+  });
+
+  it('tells a reference Paystack has never seen from other refusals, however it answers', async () => {
+    let answer = () =>
+      Response.json(
+        { status: false, message: 'Transaction reference not found', code: 'transaction_not_found' },
+        { status: 400 },
+      );
+    const { impl } = fakeFetch(() => answer());
+    const paystack = new PaystackPaymentsAdapter('sk_test_1', 'https://api.example.test', impl);
+    // A charge whose request never reached Paystack: told apart as a 404, so it can be closed.
+    await expect(paystack.verifyPayment('je-lost')).rejects.toMatchObject({ status: 404 });
+    answer = () => Response.json({ status: false, message: 'Transaction reference not found' }, { status: 404 });
+    await expect(paystack.verifyPayment('je-lost')).rejects.toMatchObject({ status: 404 });
+    // Anything else keeps its own answer.
+    answer = () => Response.json({ status: false, message: 'Invalid key' }, { status: 401 });
+    await expect(paystack.verifyPayment('je-lost')).rejects.toMatchObject({ status: 401 });
+    answer = () => Response.json({ status: false, message: 'Server error' }, { status: 500 });
+    await expect(paystack.verifyPayment('je-lost')).rejects.toMatchObject({ status: 500 });
+  });
+
+  it('takes a charge Paystack refuses as declined, and any other answer as not known', async () => {
+    let answer = () => Response.json({ status: false, message: 'Invalid authorization code' }, { status: 400 });
+    const { impl } = fakeFetch(() => answer());
+    const paystack = new PaystackPaymentsAdapter('sk_test_1', 'https://api.example.test', impl);
+    const charge = { reference: 'je-1', amountKobo: 275_000, token: 'AUTH_gone', email: 'u@customers.jiffoapp.com' };
+    expect(await paystack.chargeCard(charge)).toEqual({
+      status: 'failed',
+      actionUrl: null,
+      reason: 'Invalid authorization code',
+    });
+    // Not now, a fault at Paystack, or the reference already there from an earlier try: it may have been taken.
+    for (const [status, message] of [
+      [429, 'Too many requests'],
+      [500, 'Server error'],
+      [400, 'Duplicate Transaction Reference'],
+    ] as const) {
+      answer = () => Response.json({ status: false, message }, { status });
+      await expect(paystack.chargeCard(charge)).rejects.toThrow();
+    }
+  });
+
   it('stops a saved card being charged again', async () => {
     const { impl, calls } = fakeFetch(() => ok(null));
     await new PaystackPaymentsAdapter('sk', 'https://api.example.test', impl).forgetCard('AUTH_abc123');
@@ -1339,6 +1410,64 @@ describe('Flutterwave payments', () => {
     // Flutterwave has nothing to call when a card is removed.
     await flw.forgetCard('flw-t1nf-abc');
     expect(calls).toHaveLength(5);
+  });
+
+  it('charges a saved card by its token, in naira, and takes a refusal as declined', async () => {
+    let answer = () => ok({ id: 4_975_011, tx_ref: 'je-1', status: 'successful', amount: 2_750 });
+    const { impl, calls } = fakeFetch(() => answer());
+    const flw = make(impl);
+    const charge = { reference: 'je-1', amountKobo: 275_000, token: 'flw-t1nf-abc', email: 'u@customers.jiffoapp.com' };
+    expect(await flw.chargeCard(charge)).toEqual({ status: 'success', actionUrl: null, reason: null });
+    expect(calls[0]!.url).toBe('https://api.flutterwave.test/v3/tokenized-charges');
+    expect(calls[0]!.init.method).toBe('POST');
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({
+      token: 'flw-t1nf-abc',
+      currency: 'NGN',
+      country: 'NG',
+      amount: 2_750,
+      email: 'u@customers.jiffoapp.com',
+      tx_ref: 'je-1',
+    });
+    answer = () => ok({ id: 4_975_012, tx_ref: 'je-1', status: 'failed', processor_response: 'Declined' });
+    expect(await flw.chargeCard(charge)).toEqual({ status: 'failed', actionUrl: null, reason: 'Declined' });
+    answer = () => refused('Insufficient funds');
+    expect(await flw.chargeCard(charge)).toEqual({ status: 'failed', actionUrl: null, reason: 'Insufficient funds' });
+    answer = () => ok({ id: 4_975_013, tx_ref: 'je-1', status: 'pending' });
+    expect(await flw.chargeCard(charge)).toEqual({ status: 'pending', actionUrl: null, reason: null });
+    // The bank wants the customer to confirm it, on the page Flutterwave gives.
+    answer = () =>
+      new Response(
+        JSON.stringify({
+          status: 'success',
+          message: 'Charge initiated',
+          data: { id: 4_975_014, tx_ref: 'je-1', status: 'pending' },
+          meta: { authorization: { mode: 'redirect', redirect: 'https://checkout.flutterwave.test/auth/je-1' } },
+        }),
+      );
+    expect(await flw.chargeCard(charge)).toEqual({
+      status: 'pending',
+      actionUrl: 'https://checkout.flutterwave.test/auth/je-1',
+      reason: null,
+    });
+    // Only a secure page is handed on.
+    answer = () =>
+      new Response(
+        JSON.stringify({
+          status: 'success',
+          message: 'Charge initiated',
+          data: { id: 4_975_015, tx_ref: 'je-1', status: 'pending' },
+          meta: { authorization: { mode: 'redirect', redirect: 'http://checkout.flutterwave.test/auth/je-1' } },
+        }),
+      );
+    expect(await flw.chargeCard(charge)).toEqual({ status: 'pending', actionUrl: null, reason: null });
+    // A fault at Flutterwave, or a reference it already has from an earlier try: it may have been taken.
+    for (const [message, status] of [
+      ['Server error', 500],
+      ['Duplicate transaction reference', 400],
+    ] as const) {
+      answer = () => refused(message, status);
+      await expect(flw.chargeCard(charge)).rejects.toThrow();
+    }
   });
 
   it("lists a payment's refunds by Flutterwave's own id for it, in kobo", async () => {

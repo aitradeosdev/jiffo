@@ -7,7 +7,7 @@ import { ChatList, WHO, type ChatMessage } from '@/components/chat-list';
 import { Badge, Card, Notice } from '@/components/ui';
 import { api, ApiError, getCountry, getMe } from '@/lib/api';
 import { ACCOUNT, EVENT, getCategories, JOURNAL, nameOf, STATUS, type PersonRef } from '@/lib/errands';
-import { dateTime, money } from '@/lib/format';
+import { cardName, dateTime, money } from '@/lib/format';
 import { answerText, duration, OFFER_STATUS, partsText, type OfferStatus } from '@/lib/matching';
 import { ActionsForm } from './actions-form';
 import { EvidenceForm } from './evidence-form';
@@ -39,6 +39,7 @@ interface Detail {
     feeKobo: number;
     serviceFeeKobo: number;
     itemAmountKobo: number | null;
+    payWith: 'wallet' | 'card';
     scheduledFor: string | null;
     agentTier: string | null;
     pinAttempts: number;
@@ -64,6 +65,8 @@ interface Detail {
   money: {
     heldFeeKobo: number;
     heldItemsKobo: number;
+    paidKobo: number;
+    card: { brand: string; last4: string } | null;
     customerBalanceKobo: number;
     standard: { agentKobo: number; jiffoKobo: number };
     chargeableKobo: number;
@@ -432,6 +435,7 @@ export default async function ErrandPage({
                   jiffoKobo: d.money.standard.jiffoKobo,
                   chargeableKobo: d.money.chargeableKobo,
                   customerBalanceKobo: d.money.customerBalanceKobo,
+                  card: e.payWith === 'card' ? d.money.card : null,
                 }}
               />
             </Card>
@@ -502,8 +506,18 @@ export default async function ErrandPage({
                   <dd className="text-right font-semibold">{naira(e.itemAmountKobo)}</dd>
                 </>
               ) : null}
+              <dt className="text-ink-3">Paid with</dt>
+              <dd className="text-right font-semibold">
+                {e.payWith === 'card' ? (d.money.card ? cardName(d.money.card) : 'Card') : 'Wallet'}
+              </dd>
               <dt className="text-ink-3">Held now</dt>
               <dd className="text-right font-bold">{naira(d.money.heldFeeKobo + d.money.heldItemsKobo)}</dd>
+              {d.money.paidKobo > 0 ? (
+                <>
+                  <dt className="text-ink-3">Paid by card, not held</dt>
+                  <dd className="text-right font-semibold">{naira(d.money.paidKobo)}</dd>
+                </>
+              ) : null}
             </dl>
             <h3 className="mt-5 mb-2 text-[13px] font-semibold text-ink-3">Every movement</h3>
             {d.money.journal.length === 0 ? (

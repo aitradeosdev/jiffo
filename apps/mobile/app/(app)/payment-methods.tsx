@@ -10,7 +10,6 @@ import { useCountryConfig } from '@/api/useCountryConfig';
 import { useResource } from '@/api/useResource';
 import { naira } from '@/money';
 import {
-  CARD_RETURN_PATH,
   cardLabel,
   cardNote,
   checkOutcome,
@@ -20,17 +19,11 @@ import {
   type ConfirmResult,
   type SavedCard,
 } from '@/payments/cards';
+import { cardReturnUrl } from '@/payments/return-url';
 import { useColors } from '@/theme/theme';
 import { Button, Text } from '@/ui/kit';
 import { PageFooter, PageHeader } from '@/ui/floating';
 import { Empty, Icon, List, Row } from '@/ui/parts';
-
-/**
- * Where the payment page sends the customer back to: the app's own link on a phone; on the web build, this
- * same site (the API allows that only outside production).
- */
-const returnUrl = () =>
-  Platform.OS === 'web' ? `${window.location.origin}/${CARD_RETURN_PATH}` : `jiffo://${CARD_RETURN_PATH}`;
 
 /** Asks before something that can't be undone, on the phone's own dialog. */
 function ask(title: string, message: string, action: string, run: () => void) {
@@ -92,7 +85,7 @@ export default function PaymentMethods() {
       let check: CardCheck;
       try {
         check = await api.post<CardCheck>('/v1/payment-methods/cards', {
-          returnTo: returnUrl(),
+          returnTo: cardReturnUrl(),
           requestId: requestId.current,
         });
       } catch (e) {
@@ -108,7 +101,7 @@ export default function PaymentMethods() {
       }
       // Closes by itself when the page sends the customer back. Closed by hand, the payment may still have
       // gone through, so it is asked about either way.
-      await WebBrowser.openAuthSessionAsync(check.checkoutUrl, returnUrl());
+      await WebBrowser.openAuthSessionAsync(check.checkoutUrl, cardReturnUrl());
       await confirm(check);
     } catch (e) {
       if (mounted.current) setError(errorMessage(e));

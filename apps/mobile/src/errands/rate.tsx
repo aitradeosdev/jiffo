@@ -5,6 +5,10 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useSession } from '@/auth/session';
 import { ApiError, errorMessage } from '@/api/client';
 import { naira } from '@/money';
+import { cardLabel } from '@/payments/cards';
+import { AnotherCard } from '@/payments/another-card';
+import { bankStepOf, bankStepText, cardDeclined } from '@/payments/errand-pay';
+import { useBankStep } from '@/payments/use-bank-step';
 import { useColors } from '@/theme/theme';
 import { fonts } from '@/theme/tokens';
 import { Button, Field, Text } from '@/ui/kit';
@@ -28,6 +32,21 @@ export function CustomerRate({ errand, onDone }: { errand: ErrandView; onDone: (
   const [error, setError] = useState<string | null>(null);
   const [tipped, setTipped] = useState(!!errand.tipped);
   const [rated, setRated] = useState(!!errand.ratedByMe);
+  const bankStep = useBankStep();
+  // The errand as last changed here (its card, after picking another for the tip), and whether its card was
+  // turned down.
+  const [current, setCurrent] = useState(errand);
+  const [declined, setDeclined] = useState(false);
+  const pickCard = async (cardId: string) => {
+    try {
+      setCurrent(await api.put<ErrandView>(`/v1/errands/${errand.id}/card`, { cardId }));
+      setError(null);
+      return true;
+    } catch (e) {
+      setError(errorMessage(e));
+      return false;
+    }
+  };
   const name = errand.agent?.firstName ?? 'your agent';
   const dropoff = errand.stops.find((s) => s.kind === 'dropoff');
   const when = stepTime(errand, 4);
@@ -50,9 +69,19 @@ export function CustomerRate({ errand, onDone }: { errand: ErrandView; onDone: (
         try {
           await api.post(`/v1/errands/${errand.id}/tip`, { amountKobo: tipNow });
         } catch (e) {
-          if (!(e instanceof ApiError && e.code === 'already_tipped')) throw e;
+          // A tip by card the bank asked the customer to confirm: once paid, it has gone to the agent.
+          const step = bankStepOf(e);
+          if (step) {
+            const result = await bankStep(errand.id, step);
+            if (result !== 'paid') {
+              setError(bankStepText(result));
+              setDeclined(result === 'failed');
+              return;
+            }
+          } else if (!(e instanceof ApiError && e.code === 'already_tipped')) throw e;
         }
         setTipped(true);
+        setDeclined(false);
       }
       if (stars && !rated) {
         try {
@@ -65,6 +94,7 @@ export function CustomerRate({ errand, onDone }: { errand: ErrandView; onDone: (
       finish();
     } catch (e) {
       setError(errorMessage(e));
+      if (cardDeclined(e)) setDeclined(true);
     } finally {
       setBusy(false);
     }
@@ -143,7 +173,8 @@ export function CustomerRate({ errand, onDone }: { errand: ErrandView; onDone: (
           ) : (
             <>
               <Text variant="note" tone="ink3" style={{ marginTop: -6 }}>
-                It goes to {name} in full.
+                It goes to {name} in full
+                {current.payWith === 'card' && current.card ? `, charged to your ${cardLabel(current.card)}.` : '.'}
               </Text>
               <View style={styles.tips}>
                 {TIPS.map((t) => (
@@ -190,6 +221,7 @@ export function CustomerRate({ errand, onDone }: { errand: ErrandView; onDone: (
             {error}
           </Text>
         ) : null}
+        {declined && !tipped ? <AnotherCard errand={current} onPick={pickCard} /> : null}
       </ScrollView>
       <PageFooter>
         <Button label={(stars && !rated) || tipNow ? 'Submit' : 'Done'} onPress={submit} loading={busy} />

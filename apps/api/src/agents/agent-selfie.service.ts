@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { and, desc, eq, gte, isNull, lte, ne, notInArray, or, sql, type SQL } from 'drizzle-orm';
-import { DEFAULT_SECURITY_SETTINGS, TERMINAL_STATES } from '@jiffo/shared';
+import { DEFAULT_SECURITY_SETTINGS, isWaiting, TERMINAL_STATES } from '@jiffo/shared';
 import { SELFIE_PREFIX, type SelfieVerdict } from '../adapters/identity';
 import { AlertsService } from '../alerts/alerts.service';
 import type { ErrandsService } from '../errands/errands.service';
@@ -441,7 +441,7 @@ export class AgentSelfieService implements SelfieOwner {
         .for('update');
       const errandsService = this.errands();
       const closed = [];
-      for (const errand of live.filter((e) => e.status === 'requested')) {
+      for (const errand of live.filter((e) => isWaiting(e.status))) {
         closed.push(
           await errandsService.adminCancelWaiting(
             tx,
@@ -451,7 +451,7 @@ export class AgentSelfieService implements SelfieOwner {
           ),
         );
       }
-      const open = live.filter((e) => e.status !== 'requested').map((e) => e.id);
+      const open = live.filter((e) => !isWaiting(e.status)).map((e) => e.id);
       return { suspended: true, failures, open, closed };
     });
     if (!decided) return false;

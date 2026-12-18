@@ -29,6 +29,9 @@ export class SwitchingPayments implements PaymentsAdapter {
   startCardPayment(...a: Parameters<PaymentsAdapter['startCardPayment']>) {
     return this.to.startCardPayment(...a);
   }
+  chargeCard(...a: Parameters<PaymentsAdapter['chargeCard']>) {
+    return this.to.chargeCard(...a);
+  }
   refund(...a: Parameters<PaymentsAdapter['refund']>) {
     return this.to.refund(...a);
   }

@@ -39,6 +39,18 @@ export interface PaymentStatus {
   card: CardDetails | null;
 }
 
+/**
+ * A saved card charged again, with nobody on the provider's page: taken, refused, or not finished. A bank can
+ * ask the customer to confirm a charge (3-D Secure, a code): then it waits, at `actionUrl`, until they do.
+ */
+export interface CardCharge {
+  status: 'success' | 'failed' | 'pending';
+  /** Where the customer confirms the charge with their bank, when it asks. */
+  actionUrl: string | null;
+  /** The provider's word for a refusal. */
+  reason: string | null;
+}
+
 /** A refund at the provider: on its way, back with the customer, or refused. */
 export type RefundStatus = 'pending' | 'processed' | 'failed';
 
@@ -103,6 +115,12 @@ export interface PaymentsAdapter {
     email: string;
     callbackUrl: string;
   }): Promise<{ checkoutUrl: string }>;
+  /**
+   * Charges a saved card by its token, under our reference, which verifyPayment then knows it by. A refusal is
+   * answered as failed; an error (the provider unreachable, a fault there, the reference already there) is
+   * thrown, as the charge may or may not have been taken: it is looked up by its reference later.
+   */
+  chargeCard(input: { reference: string; amountKobo: number; token: string; email: string }): Promise<CardCharge>;
   /** Gives back all or part of a payment, to wherever it came from. `providerId` from verifyPayment. */
   refund(input: {
     reference: string;
@@ -174,6 +192,20 @@ async function paymentsRequest<T>(fetchImpl: typeof fetch, url: string, init: Re
   }
   return { res, json: (await res.json().catch(() => null)) as T | null };
 }
+
+/** Provider answers that mean "not now" rather than "no": asked again later. */
+export const NOT_NOW: ReadonlySet<number> = new Set([401, 403, 408, 425, 429]);
+
+/**
+ * A charge the provider turned down: a 4xx answer that isn't "not now". One naming the reference as already
+ * there is no refusal: an earlier try under it may have been taken.
+ */
+const chargeRefused = (error: unknown) =>
+  error instanceof PaymentsProviderError &&
+  error.status >= 400 &&
+  error.status < 500 &&
+  !NOT_NOW.has(error.status) &&
+  !/duplicate|already exist/i.test(error.message);
 
 /** A webhook's key for recognising a repeat: the provider's id, or, without one, the body itself. */
 const eventKeyOf = (event: string | undefined, id: unknown, rawBody: Buffer) =>
@@ -359,14 +391,24 @@ export class PaystackPaymentsAdapter implements PaymentsAdapter {
   }
 
   async verifyPayment(reference: string): Promise<PaymentStatus> {
-    const data = await this.call<{
+    let data: {
       id?: number | string;
       status: string;
       amount: number;
       fees: number | null;
       currency: string;
       authorization?: PaystackAuthorization | null;
-    }>('GET', `/transaction/verify/${encodeURIComponent(reference)}`);
+    };
+    try {
+      data = await this.call('GET', `/transaction/verify/${encodeURIComponent(reference)}`);
+    } catch (error) {
+      // No payment under this reference, such as a charge whose request never reached Paystack. It may answer
+      // 400 rather than 404: told apart from other refusals as a 404 either way.
+      if (error instanceof PaystackError && error.status < 500 && /reference not found/i.test(error.message)) {
+        throw new PaystackError(404, error.message);
+      }
+      throw error;
+    }
     // Abandoned is Paystack's word for a checkout nobody has paid yet, which can still be paid: pending.
     const status =
       data.status === 'success' ? 'success' : ['failed', 'reversed'].includes(data.status) ? 'failed' : 'pending';
@@ -391,6 +433,33 @@ export class PaystackPaymentsAdapter implements PaymentsAdapter {
       channels: ['card'],
     });
     return { checkoutUrl: data.authorization_url };
+  }
+
+  /**
+   * Charge Authorization. A bank that wants the customer to confirm pauses it, with the page to do that on;
+   * a declined card comes back as failed, with Paystack's word for why.
+   */
+  async chargeCard(input: { reference: string; amountKobo: number; token: string; email: string }) {
+    let data: { status?: string; gateway_response?: string | null; paused?: boolean; authorization_url?: string };
+    try {
+      data = await this.call('POST', '/transaction/charge_authorization', {
+        email: input.email,
+        amount: input.amountKobo,
+        authorization_code: input.token,
+        reference: input.reference,
+      });
+    } catch (error) {
+      if (chargeRefused(error)) return { status: 'failed' as const, actionUrl: null, reason: (error as Error).message };
+      throw error;
+    }
+    if (data.paused && data.authorization_url) {
+      return { status: 'pending' as const, actionUrl: data.authorization_url, reason: null };
+    }
+    if (data.status === 'success') return { status: 'success' as const, actionUrl: null, reason: null };
+    if (['failed', 'reversed', 'abandoned'].includes(data.status ?? '')) {
+      return { status: 'failed' as const, actionUrl: null, reason: data.gateway_response || data.status! };
+    }
+    return { status: 'pending' as const, actionUrl: null, reason: null };
   }
 
   /** Paystack refunds by our reference; it doesn't need its own id for the payment. */
@@ -545,6 +614,13 @@ export class FakePaymentsAdapter implements PaymentsAdapter {
   loseNextRefundAnswer = false;
   /** Saved cards' tokens whose customers removed them. */
   readonly forgotten: string[] = [];
+  /**
+   * What the next card charge does, then back to success: taken, turned down, held for the customer to
+   * confirm with their bank, never reaching the provider, or taken with its answer lost on the way back.
+   */
+  nextCharge: 'success' | 'declined' | 'needs_action' | 'unreachable' | 'lost' = 'success';
+  /** Every card charge asked for. */
+  readonly charges: Array<{ reference: string; amountKobo: number; token: string; email: string }> = [];
   private cards = 0;
   readonly transfers = new Map<string, { amountKobo: number; recipientCode: string; status: TransferStatus }>();
   /** Account names the fake bank knows, by "bankCode:accountNumber". */
@@ -662,6 +738,50 @@ export class FakePaymentsAdapter implements PaymentsAdapter {
     payment.card = reusable ? details : null;
     this.providerBalanceKobo += payment.paidKobo - this.fee(payment.paidKobo);
     return this.webhook('charge.success', { id: Math.floor(Math.random() * 1e9), reference });
+  }
+
+  async chargeCard(input: { reference: string; amountKobo: number; token: string; email: string }) {
+    const outcome = this.nextCharge;
+    this.nextCharge = 'success';
+    if (outcome === 'unreachable') {
+      throw unavailable('payments_unavailable', 'Payments are not reachable right now. Try again shortly.');
+    }
+    this.charges.push(input);
+    const declined = outcome === 'declined' || this.forgotten.includes(input.token);
+    this.deposits.set(input.reference, {
+      amountKobo: input.amountKobo,
+      status: declined ? 'failed' : 'pending',
+      paidKobo: 0,
+      senderName: null,
+    });
+    if (declined) return { status: 'failed' as const, actionUrl: null, reason: 'Declined' };
+    if (outcome === 'needs_action') {
+      return { status: 'pending' as const, actionUrl: `https://checkout.fake.test/${input.reference}`, reason: null };
+    }
+    this.takeCharge(input.reference);
+    if (outcome === 'lost') {
+      throw unavailable('payments_unavailable', 'Payments are not reachable right now. Try again shortly.');
+    }
+    return { status: 'success' as const, actionUrl: null, reason: null };
+  }
+
+  /** The customer confirms a held charge with their bank, or doesn't. Returns the signed webhook. */
+  authorizeCharge(reference: string, approve = true) {
+    const charge = this.deposits.get(reference);
+    if (!charge || charge.status !== 'pending') throw new Error(`No fake charge waiting under ${reference}`);
+    if (!approve) {
+      charge.status = 'failed';
+      return null;
+    }
+    this.takeCharge(reference);
+    return this.webhook('charge.success', { id: Math.floor(Math.random() * 1e9), reference });
+  }
+
+  private takeCharge(reference: string) {
+    const charge = this.deposits.get(reference)!;
+    charge.status = 'success';
+    charge.paidKobo = charge.amountKobo;
+    this.providerBalanceKobo += charge.paidKobo - this.fee(charge.paidKobo);
   }
 
   /** The card is declined, or the customer gives up on the checkout. */
@@ -839,6 +959,8 @@ interface FlutterwaveEnvelope<T> {
   status: string;
   message: string;
   data: T;
+  /** A charge the bank wants the customer to confirm: where they do it. */
+  meta?: { authorization?: { mode?: string; redirect?: string } } | null;
 }
 
 /** Flutterwave works in naira; the core in kobo. */
@@ -933,6 +1055,10 @@ export class FlutterwavePaymentsAdapter implements PaymentsAdapter {
   ) {}
 
   private async call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
+    return (await this.callWithMeta<T>(method, path, body)).data;
+  }
+
+  private async callWithMeta<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<FlutterwaveEnvelope<T>> {
     const { res, json } = await paymentsRequest<FlutterwaveEnvelope<T>>(this.fetchImpl, `${this.baseUrl}${path}`, {
       method,
       headers: { authorization: `Bearer ${this.secretKey}`, 'content-type': 'application/json' },
@@ -941,7 +1067,7 @@ export class FlutterwavePaymentsAdapter implements PaymentsAdapter {
     if (!res.ok || json?.status !== 'success') {
       throw new FlutterwaveError(res.status, json?.message ?? `Flutterwave answered ${res.status}`);
     }
-    return json.data;
+    return json;
   }
 
   async createTransferDeposit(input: { reference: string; amountKobo: number; email: string; expiresAt: Date }) {
@@ -1019,6 +1145,33 @@ export class FlutterwavePaymentsAdapter implements PaymentsAdapter {
       customizations: { title: this.businessName },
     });
     return { checkoutUrl: data.link };
+  }
+
+  /** Tokenized charges, in naira. A refusal comes back as an error answer or as a failed charge. */
+  async chargeCard(input: { reference: string; amountKobo: number; token: string; email: string }) {
+    let answer: FlutterwaveEnvelope<{ status?: string; processor_response?: string | null } | null>;
+    try {
+      answer = await this.callWithMeta('POST', '/v3/tokenized-charges', {
+        token: input.token,
+        currency: 'NGN',
+        country: 'NG',
+        amount: toNaira(input.amountKobo),
+        email: input.email,
+        tx_ref: input.reference,
+      });
+    } catch (error) {
+      if (chargeRefused(error)) return { status: 'failed' as const, actionUrl: null, reason: (error as Error).message };
+      throw error;
+    }
+    const data = answer.data;
+    if (data?.status === 'successful') return { status: 'success' as const, actionUrl: null, reason: null };
+    if (data?.status === 'failed') {
+      return { status: 'failed' as const, actionUrl: null, reason: data.processor_response || 'failed' };
+    }
+    // The bank wants the customer to confirm it, on the page Flutterwave gives: only a secure one is handed on.
+    const redirect = answer.meta?.authorization?.redirect;
+    const actionUrl = typeof redirect === 'string' && redirect.startsWith('https://') ? redirect : null;
+    return { status: 'pending' as const, actionUrl, reason: null };
   }
 
   /** Flutterwave refunds a payment by its own id for it, which verifyPayment gives. */

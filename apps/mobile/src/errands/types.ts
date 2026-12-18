@@ -1,5 +1,6 @@
 import type { Alongside } from './alongside';
 import type { Release } from './release';
+import type { SavedCard } from '../payments/cards';
 import type { ErrandEvent, ErrandState } from '@jiffo/shared';
 
 export interface StopView {
@@ -49,6 +50,10 @@ export interface ErrandView {
   noMatch?: boolean;
   /** Customer only: a tip was already given on this errand. */
   tipped?: boolean;
+  /** How the customer pays for it: the wallet, or a saved card charged as the errand needs money. */
+  payWith?: 'wallet' | 'card';
+  /** Customer only: the card a card errand is charged to (null once it has been removed). */
+  card?: SavedCard | null;
   /** Single errand view: what is held in escrow now. */
   held?: { feeKobo: number; itemsKobo: number };
   /** Single errand view: the service fee a pending new price would bring, under the errand's own settings. */
@@ -129,6 +134,7 @@ export const stepsFor = (buy: boolean) => [
 export function stepOf(status: ErrandState): number {
   switch (status) {
     case 'requested':
+    case 'awaiting_payment':
       return -1;
     case 'accepted':
       return 0;
@@ -150,6 +156,7 @@ export function stepOf(status: ErrandState): number {
 /** How each status reads to the customer. */
 export const STATUS_TEXT: Record<ErrandState, string> = {
   requested: 'Finding your agent',
+  awaiting_payment: 'Payment needed',
   accepted: 'Agent on the way',
   started: 'Errand started',
   item_pending: 'Lock the item amount',
@@ -178,6 +185,7 @@ export const AGENT_BADGE: Partial<Record<ErrandState, string>> = {
 /** How each status reads to the agent. */
 export const AGENT_STATUS: Record<ErrandState, string> = {
   requested: 'Open errand',
+  awaiting_payment: 'Waiting for the customer to pay',
   accepted: 'Accepted',
   started: 'In progress',
   item_pending: 'Waiting for the customer to lock the item amount',

@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { AwaitingPayment } from './awaiting-payment';
 import { EndedErrand } from './ended';
 import { ErrandLoading } from './loading';
 import { Matching } from './matching';
@@ -14,7 +15,7 @@ import { useErrand, useHandoffPin } from './use-errand';
  */
 export function CustomerErrand({ id }: { id: string }) {
   const state = useErrand(id);
-  const { errand, error, reload, can, act, busy, actionError, shortKobo } = state;
+  const { errand, error, reload, setData, can, act, busy, actionError, shortKobo, declined, payWithCard } = state;
   const pin = useHandoffPin(errand);
   // While the hand-off PIN is on screen, no screenshots or screen recording (docs/security-plan.md, A9).
   useNoScreenCapture('handoff-pin', !!pin);
@@ -40,7 +41,18 @@ export function CustomerErrand({ id }: { id: string }) {
       />
     );
   }
+  if (errand.status === 'awaiting_payment') {
+    return (
+      <AwaitingPayment
+        errand={errand}
+        onPaid={setData}
+        onCancel={can('cancel') ? () => act('cancel') : undefined}
+        cancelling={busy === 'cancel'}
+        error={actionError}
+      />
+    );
+  }
   if (errand.status === 'completed') return <CustomerRate errand={errand} onDone={reload} />;
   if (errand.status === 'cancelled' || errand.status === 'expired') return <EndedErrand errand={errand} />;
-  return <CustomerTrip errand={errand} pin={pin} actions={{ can, act, busy, actionError }} />;
+  return <CustomerTrip errand={errand} pin={pin} actions={{ can, act, busy, actionError, declined, payWithCard }} />;
 }

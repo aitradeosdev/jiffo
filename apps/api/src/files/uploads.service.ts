@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { and, count, eq, inArray } from 'drizzle-orm';
-import { DEFAULT_SECURITY_SETTINGS, TERMINAL_STATES } from '@jiffo/shared';
+import { DEFAULT_SECURITY_SETTINGS, isWaiting, TERMINAL_STATES } from '@jiffo/shared';
 import { DB, type Db } from '../db/database.module';
 import { errands, uploads, type UploadPurpose } from '../db/schema';
 import { STORAGE, type StorageAdapter } from '../adapters/storage';
@@ -67,7 +67,7 @@ export class UploadsService {
     const role = participantRole(errand, auth);
     if (!errand || !role) throw notFound('errand_not_found', 'Errand not found');
     // Photos belong to an errand in progress: none before an agent accepts, none once it has ended.
-    if (errand.status === 'requested' || TERMINAL_STATES.has(errand.status)) {
+    if (isWaiting(errand.status) || TERMINAL_STATES.has(errand.status)) {
       throw conflict('uploads_closed', 'Photos can only be added while the errand is in progress');
     }
     if (input.size > MAX_BYTES)

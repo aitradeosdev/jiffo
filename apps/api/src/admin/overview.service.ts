@@ -71,7 +71,7 @@ export class OverviewService {
     const [errands, agents, money, balances, attention, week, reconciliation] = await Promise.all([
       one(sql`
         select
-          count(*) filter (where status = 'requested') as waiting,
+          count(*) filter (where status in ('requested', 'awaiting_payment')) as waiting,
           count(*) filter (where status in (${out})) as live,
           count(*) filter (where status = 'disputed') as disputed,
           count(*) filter (where status = 'completed' and completed_at >= ${today}) as completed_today,

@@ -18,6 +18,10 @@ const CHECKOUT_FAILED = 'checkout_failed';
 type CardRow = typeof paymentCards.$inferSelect;
 type PaymentRow = typeof payments.$inferSelect;
 
+/** Past the end of its expiry month: it can't be charged, so the customer adds it again. */
+export const cardExpired = (c: Pick<CardRow, 'expMonth' | 'expYear'>) =>
+  Date.UTC(c.expYear, c.expMonth, 1) <= Date.now();
+
 /** What the app is shown of a card: never what charges it. */
 export const cardView = (c: CardRow) => ({
   id: c.id,
@@ -27,8 +31,7 @@ export const cardView = (c: CardRow) => ({
   expYear: c.expYear,
   bank: c.bank,
   isDefault: c.isDefault,
-  /** Past the end of its expiry month: it can't be charged, so the customer adds it again. */
-  expired: Date.UTC(c.expYear, c.expMonth, 1) <= Date.now(),
+  expired: cardExpired(c),
 });
 
 /**
@@ -210,6 +213,24 @@ export class CardsService {
     if (current.status === 'failed') return { status: 'failed' as const, reason: current.failureReason ?? 'not_paid' };
     if (seen === 'failed') return { status: 'failed' as const, reason: 'declined' };
     return { status: 'pending' as const };
+  }
+
+  /** The customer's card to pay an errand with: the one named, else their default. */
+  async payable(auth: AuthContext, cardId?: string) {
+    const [card] = await this.db
+      .select()
+      .from(paymentCards)
+      .where(
+        and(
+          eq(paymentCards.userId, auth.userId),
+          isNull(paymentCards.removedAt),
+          cardId ? eq(paymentCards.id, cardId) : eq(paymentCards.isDefault, true),
+        ),
+      );
+    if (!card)
+      throw cardId ? notFound('card_not_found', 'Card not found') : conflict('no_card', 'Add a card to pay with');
+    if (cardExpired(card)) throw conflict('card_expired', 'This card has expired. Add it again, or pay with another.');
+    return card;
   }
 
   /** Removes a card; the newest card left becomes the default. The provider is told to stop it, where it can. */

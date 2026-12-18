@@ -6,6 +6,7 @@ import {
   allowedEvents,
   commissionBpsFor,
   splitFeeEscrow,
+  WAITING_STATES,
   warningsOf,
   type ErrandState,
 } from '@jiffo/shared';
@@ -23,6 +24,7 @@ import {
   journalEntries,
   ledgerAccounts,
   messages,
+  paymentCards,
   postings,
   uploads,
   users,
@@ -32,6 +34,7 @@ import { CountriesService } from '../countries/countries.service';
 import { transitionContext } from '../errands/errand-view';
 import { ADMIN_ERRAND_EVENTS, ErrandsService, type AdminErrandEvent } from '../errands/errands.service';
 import { keptKey, UploadsService } from '../files/uploads.service';
+import { ErrandPaymentsService } from '../money/errand-payments.service';
 import { chargeableItemsKobo, WalletService, type DisputeSplit } from '../money/wallet.service';
 import { AuditService } from './audit.service';
 import { FlagsAdminService } from './flags-admin.service';
@@ -44,12 +47,15 @@ export const ERRAND_FILTERS = ['all', 'waiting', 'live', 'disputed', 'completed'
 export type ErrandFilter = (typeof ERRAND_FILTERS)[number];
 
 const STATUSES: Record<Exclude<ErrandFilter, 'all'>, readonly ErrandState[]> = {
-  waiting: ['requested'],
+  waiting: WAITING_STATES,
   live: AGENT_OUT_STATES,
   disputed: ['disputed'],
   completed: ['completed'],
   cancelled: ['cancelled', 'expired'],
 };
+
+/** The ledger accounts an errand owns, rather than a person. */
+const ERRAND_ACCOUNTS = new Set(['fee_escrow', 'item_escrow', 'errand_paid']);
 
 /** When the errand last went into dispute. */
 const disputedSince = sql<Date>`(select max(e.created_at) from errand_events e
@@ -84,6 +90,7 @@ export class ErrandsAdminService {
     private readonly audit: AuditService,
     private readonly flags: FlagsAdminService,
     private readonly evidence: EvidenceService,
+    private readonly errandPayments: ErrandPaymentsService,
   ) {}
 
   /**
@@ -369,77 +376,98 @@ export class ErrandsAdminService {
     if (!errand) throw notFound('errand_not_found', 'Errand not found');
     const ids = [errand.customerId, ...(errand.agentId ? [errand.agentId] : [])];
 
-    const [people, tier, stops, events, convos, files, journal, ratings, held, settings, customerBalanceKobo] =
-      await Promise.all([
-        this.db
-          .select({
-            id: users.id,
-            firstName: users.firstName,
-            lastName: users.lastName,
-            phone: users.phone,
-            status: users.status,
-            createdAt: users.createdAt,
-          })
-          .from(users)
-          .where(inArray(users.id, ids)),
-        errand.agentId
-          ? this.db
-              .select({ tier: agentProfiles.tier })
-              .from(agentProfiles)
-              .where(eq(agentProfiles.userId, errand.agentId))
-          : Promise.resolve([]),
-        this.db
-          .select({
-            seq: errandStops.seq,
-            kind: errandStops.kind,
-            label: errandStops.label,
-            address: errandStops.address,
-            lat: errandStops.lat,
-            lng: errandStops.lng,
-          })
-          .from(errandStops)
-          .where(eq(errandStops.errandId, id))
-          .orderBy(asc(errandStops.seq)),
-        this.db
-          .select({
-            id: errandEvents.id,
-            event: errandEvents.event,
-            fromStatus: errandEvents.fromStatus,
-            toStatus: errandEvents.toStatus,
-            actorRole: errandEvents.actorRole,
-            actorId: errandEvents.actorId,
-            data: errandEvents.data,
-            createdAt: errandEvents.createdAt,
-          })
-          .from(errandEvents)
-          .where(eq(errandEvents.errandId, id))
-          .orderBy(asc(errandEvents.id)),
-        this.db
-          .select({ id: conversations.id, agentId: conversations.agentId, closedAt: conversations.closedAt })
-          .from(conversations)
-          .where(eq(conversations.errandId, id))
-          .orderBy(asc(conversations.createdAt)),
-        this.db.select().from(uploads).where(eq(uploads.errandId, id)).orderBy(asc(uploads.createdAt)),
-        this.db
-          .select({
-            id: journalEntries.id,
-            kind: journalEntries.kind,
-            data: journalEntries.data,
-            createdAt: journalEntries.createdAt,
-            accountType: ledgerAccounts.type,
-            ownerId: ledgerAccounts.ownerId,
-            amount: postings.amount,
-          })
-          .from(journalEntries)
-          .innerJoin(postings, eq(postings.journalId, journalEntries.id))
-          .innerJoin(ledgerAccounts, eq(ledgerAccounts.id, postings.accountId))
-          .where(eq(journalEntries.errandId, id))
-          .orderBy(asc(journalEntries.createdAt), asc(postings.id)),
-        this.db.select().from(errandRatings).where(eq(errandRatings.errandId, id)),
-        this.wallet.heldFor(id, errand.countryCode),
-        this.countries.errandSettings(errand),
-        this.wallet.customerBalance(errand.customerId, errand.countryCode),
-      ]);
+    const [
+      people,
+      tier,
+      stops,
+      events,
+      convos,
+      files,
+      journal,
+      ratings,
+      held,
+      settings,
+      customerBalanceKobo,
+      paid,
+      card,
+    ] = await Promise.all([
+      this.db
+        .select({
+          id: users.id,
+          firstName: users.firstName,
+          lastName: users.lastName,
+          phone: users.phone,
+          status: users.status,
+          createdAt: users.createdAt,
+        })
+        .from(users)
+        .where(inArray(users.id, ids)),
+      errand.agentId
+        ? this.db
+            .select({ tier: agentProfiles.tier })
+            .from(agentProfiles)
+            .where(eq(agentProfiles.userId, errand.agentId))
+        : Promise.resolve([]),
+      this.db
+        .select({
+          seq: errandStops.seq,
+          kind: errandStops.kind,
+          label: errandStops.label,
+          address: errandStops.address,
+          lat: errandStops.lat,
+          lng: errandStops.lng,
+        })
+        .from(errandStops)
+        .where(eq(errandStops.errandId, id))
+        .orderBy(asc(errandStops.seq)),
+      this.db
+        .select({
+          id: errandEvents.id,
+          event: errandEvents.event,
+          fromStatus: errandEvents.fromStatus,
+          toStatus: errandEvents.toStatus,
+          actorRole: errandEvents.actorRole,
+          actorId: errandEvents.actorId,
+          data: errandEvents.data,
+          createdAt: errandEvents.createdAt,
+        })
+        .from(errandEvents)
+        .where(eq(errandEvents.errandId, id))
+        .orderBy(asc(errandEvents.id)),
+      this.db
+        .select({ id: conversations.id, agentId: conversations.agentId, closedAt: conversations.closedAt })
+        .from(conversations)
+        .where(eq(conversations.errandId, id))
+        .orderBy(asc(conversations.createdAt)),
+      this.db.select().from(uploads).where(eq(uploads.errandId, id)).orderBy(asc(uploads.createdAt)),
+      this.db
+        .select({
+          id: journalEntries.id,
+          kind: journalEntries.kind,
+          data: journalEntries.data,
+          createdAt: journalEntries.createdAt,
+          accountType: ledgerAccounts.type,
+          ownerId: ledgerAccounts.ownerId,
+          amount: postings.amount,
+        })
+        .from(journalEntries)
+        .innerJoin(postings, eq(postings.journalId, journalEntries.id))
+        .innerJoin(ledgerAccounts, eq(ledgerAccounts.id, postings.accountId))
+        .where(eq(journalEntries.errandId, id))
+        .orderBy(asc(journalEntries.createdAt), asc(postings.id)),
+      this.db.select().from(errandRatings).where(eq(errandRatings.errandId, id)),
+      this.wallet.heldFor(id, errand.countryCode),
+      this.countries.errandSettings(errand),
+      this.wallet.customerBalance(errand.customerId, errand.countryCode),
+      this.errandPayments.paidFor(id, errand.countryCode),
+      errand.cardId
+        ? this.db
+            .select({ brand: paymentCards.brand, last4: paymentCards.last4 })
+            .from(paymentCards)
+            .where(eq(paymentCards.id, errand.cardId))
+            .then(([row]) => row ?? null)
+        : null,
+    ]);
 
     const chat = convos.length
       ? await this.db
@@ -484,7 +512,7 @@ export class ErrandsAdminService {
       const entry = entries.get(j.id) ?? { id: j.id, kind: j.kind, data: j.data, createdAt: j.createdAt, postings: [] };
       entry.postings.push({
         account: j.accountType,
-        owner: j.accountType === 'fee_escrow' || j.accountType === 'item_escrow' ? 'errand' : roleOf(j.ownerId),
+        owner: ERRAND_ACCOUNTS.has(j.accountType) ? 'errand' : roleOf(j.ownerId),
         // People's and errands' accounts are owed by the platform: a credit (negative) is money into them.
         amountKobo: -j.amount,
       });
@@ -543,6 +571,10 @@ export class ErrandsAdminService {
       money: {
         heldFeeKobo: held.feeKobo,
         heldItemsKobo: held.itemsKobo,
+        /** Paid by card toward the errand and not held in its escrows: for its next change, or owed back. */
+        paidKobo: paid,
+        /** The card a card errand is charged to. */
+        card,
         customerBalanceKobo,
         standard: { agentKobo: standard.agentKobo, jiffoKobo: standard.serviceFeeKobo + standard.commissionKobo },
         /** What a settlement may take from the customer's wallet for items they never locked. */

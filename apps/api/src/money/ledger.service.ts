@@ -13,6 +13,7 @@ const CREDIT_NORMAL: ReadonlySet<LedgerAccountType> = new Set([
   'payouts_in_transit',
   'refunds_in_transit',
   'platform_revenue',
+  'errand_paid',
 ]);
 /** Accounts that are allowed below zero. Cash can briefly read negative between a payout and the deposit that funds it. */
 const PLATFORM: ReadonlySet<LedgerAccountType> = new Set([
@@ -67,9 +68,14 @@ export const accountKey = (ref: AccountRef, countryCode: string) =>
 export class InsufficientFunds extends ApiError {
   constructor(
     readonly accountType: LedgerAccountType,
-    details: Record<string, unknown>,
+    readonly details: { balanceKobo: number; neededKobo: number },
   ) {
     super(409, 'insufficient_funds', 'Not enough money in the wallet. Top up and try again.', details);
+  }
+
+  /** How much more the account needed. */
+  get shortKobo() {
+    return this.details.neededKobo - this.details.balanceKobo;
   }
 }
 

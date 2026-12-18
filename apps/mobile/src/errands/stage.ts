@@ -26,6 +26,7 @@ export function customerStage(e: ErrandView): Stage {
   const drop = place(e, 'dropoff');
   const step = stepOf(e.status);
   const yourTurn = { label: 'Your turn', tone: 'urgent' as const };
+  const byCard = e.payWith === 'card';
   switch (e.status) {
     case 'accepted':
       return e.pendingOfferKobo !== null
@@ -106,7 +107,7 @@ export function customerStage(e: ErrandView): Stage {
         step,
         chip: { label: 'Cancelled', tone: 'neutral' },
         big: 'Errand cancelled',
-        sub: 'Anything held went back to your wallet',
+        sub: byCard ? 'Anything charged goes back to your card' : 'Anything held went back to your wallet',
         doing: 'Cancelled',
       };
     case 'expired':
@@ -114,7 +115,7 @@ export function customerStage(e: ErrandView): Stage {
         step,
         chip: { label: 'Expired', tone: 'neutral' },
         big: 'No agent found',
-        sub: 'Nothing was held',
+        sub: byCard ? 'Anything charged goes back to your card' : 'Nothing was held',
         doing: 'No agent took it',
       };
     case 'requested':
@@ -122,8 +123,16 @@ export function customerStage(e: ErrandView): Stage {
         step,
         chip: { label: 'Matching', tone: 'neutral' },
         big: 'Finding your agent',
-        sub: 'Nothing is held until an agent accepts',
+        sub: byCard ? 'Nothing is charged until an agent accepts' : 'Nothing is held until an agent accepts',
         doing: 'Looking for an agent',
+      };
+    case 'awaiting_payment':
+      return {
+        step,
+        chip: yourTurn,
+        big: 'Payment needed',
+        sub: 'Pay to send it to agents again',
+        doing: 'Waiting for your payment',
       };
   }
 }

@@ -53,6 +53,7 @@ export class NotConfiguredPayments implements PaymentsAdapter {
   createTransferDeposit = refuse('payments');
   verifyPayment = refuse('payments');
   startCardPayment = refuse('payments');
+  chargeCard = refuse('payments');
   refund = refuse('payments');
   verifyRefund = refuse('payments');
   listRefunds = refuse('payments');
