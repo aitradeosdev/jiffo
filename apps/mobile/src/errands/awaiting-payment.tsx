@@ -216,6 +216,7 @@ export function AwaitingPayment({
           setPicked(id);
           setProblem(null);
         }}
+        onCardsChanged={() => void cards.reload()}
         bank={{ transfer: 'Pay to a one-time account number', ussd: 'Dial a code from your bank' }}
       />
       <UssdBankPicker

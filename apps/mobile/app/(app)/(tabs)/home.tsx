@@ -123,7 +123,7 @@ function CustomerHome() {
           {cards.data && !payableCards(cards.data.cards).length && !live.length ? (
             <Pressable
               accessibilityRole="button"
-              onPress={() => router.push('/payment-methods')}
+              onPress={() => router.push('/account')}
               style={[styles.addcard, { backgroundColor: c.brandSoft }]}
             >
               <View style={[styles.ico, { backgroundColor: c.surface }]}>

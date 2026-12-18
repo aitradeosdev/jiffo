@@ -18,7 +18,7 @@ describe('links into the app (docs/security-plan.md, MB5)', () => {
       'jiffo://errand/%2e%2e%2fwallet',
       'jiffo://payout-account',
       'jiffo://identity-done/../withdraw',
-      'jiffo://payment-done/../payment-methods',
+      'jiffo://payment-done/../account',
       'jiffo://IDENTITY-DONE',
       'https://evil.example/identity-done',
       'javascript:alert(1)',

@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, View } from 'react-native';
-import { router } from 'expo-router';
 import { useResource } from '@/api/useResource';
 import { naira } from '@/money';
 import { Button, Text } from '@/ui/kit';
 import { ModalSheet } from '@/ui/modal-sheet';
 import { List, Row } from '@/ui/parts';
+import { AddCardNotes, AddCardRow, useAddCard } from './add-card';
 import type { PayHow } from './bank-pay';
 import { cardLabel, cardNote, type SavedCard } from './cards';
 import { payableCards } from './errand-pay';
@@ -37,11 +37,16 @@ export function PayNeededSheet({
   error: string | null;
 }) {
   const cards = useResource<{ cards: SavedCard[] }>(need ? '/v1/payment-methods' : null);
+  // A card added here shows in the list, for the customer to pay with.
+  const adding = useAddCard(() => void cards.reload());
+  const { clear } = adding;
   // Choosing the bank to pay from by USSD, in the same sheet.
   const [banks, setBanks] = useState(false);
   useEffect(() => {
-    if (!need) setBanks(false);
-  }, [need]);
+    if (need) return;
+    setBanks(false);
+    clear();
+  }, [need, clear]);
   const usable = payableCards(cards.data?.cards ?? []);
   return (
     <ModalSheet visible={!!need} onClose={onClose} label="Choose how to pay">
@@ -97,17 +102,9 @@ export function PayNeededSheet({
               disabled={busy}
               onPress={() => setBanks(true)}
             />
-            <Row
-              icon="plus"
-              title="Add a card"
-              subtitle="Pay with a debit card"
-              disabled={busy}
-              onPress={() => {
-                onClose();
-                router.push('/payment-methods');
-              }}
-            />
+            <AddCardRow adding={adding} saved={cards.data?.cards.length ?? 0} disabled={busy} />
           </List>
+          <AddCardNotes adding={adding} />
           {cards.error && !cards.data ? (
             <Text variant="note" tone="ink3">
               Your cards couldn&apos;t be loaded. {cards.error}

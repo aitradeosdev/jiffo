@@ -339,6 +339,7 @@ export default function Review() {
           setPicked(next);
           setError(null);
         }}
+        onCardsChanged={() => void cards.reload()}
         bank={{
           transfer: 'Pay now to a one-time account number. Given back if no agent takes it',
           ussd: 'Pay now by dialling a code from your bank. Given back if no agent takes it',
