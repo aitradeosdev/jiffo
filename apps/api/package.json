@@ -33,7 +33,7 @@
     "heic-decode": "2.1.0",
     "ioredis": "^5.11.1",
     "jose": "^5.10.0",
-    "libphonenumber-js": "^1.13.16",
+    "libphonenumber-js": "^1.13.18",
     "pg": "^8.23.1",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2",
